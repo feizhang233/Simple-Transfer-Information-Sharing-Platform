@@ -88,3 +88,6 @@ payments_*.xlsx
 payments_*.xls
 payments_*.csv
 bank_receipt_*.pdf
+
+# Explicitly versioned MySQL snapshots (private repository only)
+!/database/snapshots/payment_platform_*.sql.gz
