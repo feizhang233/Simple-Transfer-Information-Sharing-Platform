@@ -40,8 +40,9 @@ class AccountOut(AccountBase, ORMModel):
 class PaymentBase(BaseModel):
     payment_type: PaymentType
     payment_date: date
-    account_id: int
+    account_id: int | None = None
     transfer_in_account_id: int | None = None
+    source_account_name: str | None = Field(default=None, min_length=1, max_length=180)
     amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
     purpose: str = Field(min_length=1, max_length=500)
     note: str | None = None
@@ -52,12 +53,17 @@ class PaymentBase(BaseModel):
     @model_validator(mode="after")
     def validate_payment_target(self):
         if self.payment_type == "INTERNAL":
+            if not self.account_id:
+                raise ValueError("内部转账必须选择转出账户")
             if not self.transfer_in_account_id:
                 raise ValueError("内部转账必须选择转入账户")
             if self.account_id == self.transfer_in_account_id:
                 raise ValueError("转出账户和转入账户不能相同")
-        elif not all([self.payee_name, self.payee_bank, self.payee_account]):
-            raise ValueError("对外付款必须填写完整收款信息")
+        else:
+            if not self.source_account_name and not self.account_id:
+                raise ValueError("对外付款必须填写付款账户")
+            if not all([self.payee_name, self.payee_bank, self.payee_account]):
+                raise ValueError("对外付款必须填写完整收款信息")
         return self
 
 
@@ -67,6 +73,7 @@ class PaymentCreate(PaymentBase):
 
 class PaymentUpdate(PaymentBase):
     change_note: str | None = None
+    status: PaymentStatus | None = None
 
 
 class OperationLogOut(ORMModel):
@@ -94,8 +101,9 @@ class PaymentOut(ORMModel):
     business_no: str
     payment_type: PaymentType
     payment_date: date
-    account_id: int
+    account_id: int | None
     transfer_in_account_id: int | None
+    source_account_name: str | None
     amount: Decimal
     purpose: str
     note: str | None
@@ -127,6 +135,7 @@ class ReturnAction(WorkflowAction):
 
 class CompleteAction(BaseModel):
     note: str | None = None
+    skip_receipt: bool = False
 
 
 class DashboardBucket(BaseModel):

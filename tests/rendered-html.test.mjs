@@ -24,7 +24,7 @@ test("server-renders a safe application loading state", async () => {
   assert.match(html, /正在连接付款平台/);
   assert.match(html, /正在验证登录状态并加载工作区/);
   assert.doesNotMatch(html, /ChangeMe123!/);
-  assert.doesNotMatch(html, /FEIZHANG|大博|朱姐/);
+  assert.doesNotMatch(html, /真实姓名|真实账号|真实金额/);
 });
 
 test("keeps login, IAM and database actions wired to the API", async () => {
@@ -45,7 +45,12 @@ test("keeps login, IAM and database actions wired to the API", async () => {
   assert.match(page, /常用银行账户/);
   assert.match(page, /payment-form-drawer/);
   assert.match(page, /displayBankName/);
-  assert.match(page, /account\?\.transferKeeper \?\? "大博"/);
-  assert.match(page, /account\?\.authKeeper \?\? "朱姐"/);
+  assert.match(page, /name="sourceAccountName"/);
+  assert.match(page, /无需预先维护账户，也不使用下拉框/);
+  assert.match(page, /name="status"/);
+  assert.match(page, /skip_receipt/);
+  assert.match(page, /跳过 PDF 并完成/);
+  assert.match(page, /account\?\.transferKeeper \?\? ""/);
+  assert.match(page, /account\?\.authKeeper \?\? ""/);
   assert.match(layout, /款序 · 共享付款台/);
 });

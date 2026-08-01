@@ -63,6 +63,7 @@ def database_export(db: Session) -> dict[str, Any]:
                 "payment_date": item.payment_date.isoformat(),
                 "account_id": item.account_id,
                 "transfer_in_account_id": item.transfer_in_account_id,
+                "source_account_name": item.source_account_name,
                 "amount": str(item.amount),
                 "purpose": item.purpose,
                 "note": item.note,
@@ -141,9 +142,14 @@ def import_database(db: Session, data: dict[str, Any]) -> dict[str, int]:
             status = str(raw["status"])
             if status not in ALLOWED_STATUSES:
                 raise HTTPException(422, f"不支持的付款状态：{status}")
-            source_id = account_map.get(int(raw["account_id"]))
+            source_id = account_map.get(int(raw["account_id"])) if raw.get("account_id") else None
             target_id = account_map.get(int(raw["transfer_in_account_id"])) if raw.get("transfer_in_account_id") else None
-            if not source_id or (raw["payment_type"] == "INTERNAL" and not target_id):
+            source_account_name = raw.get("source_account_name")
+            if not source_account_name and source_id:
+                source_account_name = db.get(BankAccount, source_id).name
+            if raw["payment_type"] == "INTERNAL" and (not source_id or not target_id):
+                raise HTTPException(422, "内部转账引用了不存在的账户")
+            if raw["payment_type"] == "EXTERNAL" and not source_account_name:
                 raise HTTPException(422, "付款引用了不存在的账户")
             payment = Payment(
                 business_no=str(raw["business_no"]),
@@ -151,6 +157,7 @@ def import_database(db: Session, data: dict[str, Any]) -> dict[str, int]:
                 payment_date=_date(raw["payment_date"]),
                 account_id=source_id,
                 transfer_in_account_id=target_id,
+                source_account_name=source_account_name,
                 amount=Decimal(str(raw["amount"])),
                 purpose=str(raw["purpose"]),
                 note=raw.get("note"),

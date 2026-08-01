@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session, selectinload
 from .config import get_settings
 from .database import Base, SessionLocal, engine, get_db
 from .database_io import database_export, import_database
-from .migrations import migrate_legacy_user_schema
+from .migrations import migrate_legacy_user_schema, migrate_payment_flexibility_schema
 from .models import BankAccount, OperationLog, Payment, Receipt, User
 from .schemas import (
     AccountCreate,
@@ -40,7 +40,7 @@ from .schemas import (
     UserOut,
     WorkflowAction,
 )
-from .seed import merge_account_aliases, normalize_account_metadata, seed_screenshot_transfers, sync_users
+from .seed import sync_users
 from .security import (
     CurrentUser,
     ROLE_DRAFTER,
@@ -71,13 +71,10 @@ def startup() -> None:
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(bind=engine)
     migrate_legacy_user_schema(engine)
+    migrate_payment_flexibility_schema(engine)
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         sync_users(db, settings.initial_user_password)
-        merge_account_aliases(db)
-        if settings.seed_screenshot_data:
-            seed_screenshot_transfers(db)
-        normalize_account_metadata(db)
 
 
 @app.get("/api/health")
@@ -90,6 +87,18 @@ def account_or_404(db: Session, account_id: int) -> BankAccount:
     if not account:
         raise HTTPException(404, "银行账户不存在")
     return account
+
+
+def validate_payment_accounts(db: Session, payload: PaymentCreate | PaymentUpdate) -> None:
+    """内部转账必须关联平台账户；对外付款允许自由填写付款账户。"""
+    if payload.account_id:
+        account = account_or_404(db, payload.account_id)
+        if not account.active:
+            raise HTTPException(409, "付款账户已停用")
+    if payload.transfer_in_account_id:
+        target = account_or_404(db, payload.transfer_in_account_id)
+        if not target.active:
+            raise HTTPException(409, "转入账户已停用")
 
 
 def payment_or_404(db: Session, payment_id: int) -> Payment:
@@ -221,6 +230,7 @@ def filtered_payment_query(
         token = f"%{company}%"
         query = query.where(or_(
             Payment.payee_name.like(token),
+            Payment.source_account_name.like(token),
             Payment.account.has(BankAccount.name.like(token)),
             Payment.transfer_in_account.has(BankAccount.name.like(token)),
         ))
@@ -234,7 +244,7 @@ def filtered_payment_query(
         query = query.where(Payment.created_at <= created_to)
     if keyword:
         token = f"%{keyword}%"
-        query = query.where(or_(Payment.business_no.like(token), Payment.purpose.like(token), Payment.payee_name.like(token)))
+        query = query.where(or_(Payment.business_no.like(token), Payment.purpose.like(token), Payment.payee_name.like(token), Payment.source_account_name.like(token)))
     return query
 
 
@@ -248,7 +258,7 @@ def export_payments(
 ):
     payments = list(db.scalars(filtered_payment_query(status=status, payment_type=payment_type, account_id=account_id, payee=payee, company=company, date_from=date_from, date_to=date_to, created_from=created_from, created_to=created_to, keyword=keyword)).unique())
     accounts = {item.id: item for item in db.scalars(select(BankAccount))}
-    status_names = {"DRAFT": "草稿", "WAITING_TRANSFER": "等待转账", "WAITING_AUTHORIZATION": "等待授权", "WAITING_PDF": "等待上传 PDF", "COMPLETED": "已完成"}
+    status_names = {"DRAFT": "草稿", "WAITING_TRANSFER": "等待转账", "WAITING_AUTHORIZATION": "等待授权", "WAITING_PDF": "回单处理", "COMPLETED": "已完成"}
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "付款记录"
@@ -261,7 +271,7 @@ def export_payments(
         recipient = item.payee_name if item.payment_type == "EXTERNAL" else accounts.get(item.transfer_in_account_id).name if accounts.get(item.transfer_in_account_id) else ""
         sheet.append([
             item.business_no, "对外付款" if item.payment_type == "EXTERNAL" else "内部转账", item.payment_date,
-            accounts.get(item.account_id).name if accounts.get(item.account_id) else "", recipient, float(item.amount), item.purpose,
+            item.source_account_name or (accounts.get(item.account_id).name if accounts.get(item.account_id) else ""), recipient, float(item.amount), item.purpose,
             status_names[item.status], item.created_by, item.transferrer or "", item.authorizer or "", item.created_at, item.completed_at,
             "；".join(receipt.original_filename for receipt in visible_receipts(item)),
         ])
@@ -292,14 +302,8 @@ def list_payments(
 
 
 @app.post("/api/payments", response_model=PaymentOut, status_code=201)
-def create_payment(payload: PaymentCreate, current_user: User = Depends(require_roles(ROLE_DRAFTER)), db: Session = Depends(get_db)):
-    account = account_or_404(db, payload.account_id)
-    if not account.active:
-        raise HTTPException(409, "付款账户已停用")
-    if payload.transfer_in_account_id:
-        target = account_or_404(db, payload.transfer_in_account_id)
-        if not target.active:
-            raise HTTPException(409, "转入账户已停用")
+def create_payment(payload: PaymentCreate, current_user: ReadyUser, db: Session = Depends(get_db)):
+    validate_payment_accounts(db, payload)
     payment = Payment(
         **payload.model_dump(),
         created_by=current_user.name,
@@ -320,20 +324,26 @@ def get_payment(payment_id: int, current_user: ReadyUser, db: Session = Depends(
 
 
 @app.put("/api/payments/{payment_id}", response_model=PaymentOut)
-def update_payment(payment_id: int, payload: PaymentUpdate, current_user: User = Depends(require_roles(ROLE_DRAFTER)), db: Session = Depends(get_db)):
+def update_payment(payment_id: int, payload: PaymentUpdate, current_user: ReadyUser, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
-    if payment.status != "DRAFT":
-        raise HTTPException(409, "仅草稿可以由草稿负责人修改")
-    values = payload.model_dump(exclude={"change_note"})
+    validate_payment_accounts(db, payload)
+    previous = payment.status
+    values = payload.model_dump(exclude={"change_note", "status"})
     for key, value in values.items():
         setattr(payment, key, value)
-    audit(payment, current_user.name, "UPDATE_DRAFT", "修改付款草稿", payload.change_note)
+    if payload.status and payload.status != previous:
+        payment.status = payload.status
+        payment.current_handler = "—" if payload.status == "COMPLETED" else current_user.name
+        payment.completed_at = datetime.now() if payload.status == "COMPLETED" else None
+    status_note = f"{previous} → {payment.status}" if previous != payment.status else None
+    change_notes = "；".join(item for item in (payload.change_note, status_note) if item)
+    audit(payment, current_user.name, "UPDATE_PAYMENT", "编辑付款记录", change_notes or None)
     db.commit()
     return payment_or_404(db, payment_id)
 
 
 @app.post("/api/payments/{payment_id}/submit-order", response_model=PaymentOut)
-def submit_order(payment_id: int, payload: WorkflowAction, current_user: User = Depends(require_roles(ROLE_ORDER_CREATOR)), db: Session = Depends(get_db)):
+def submit_order(payment_id: int, payload: WorkflowAction, current_user: ReadyUser, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
     if payment.status != "DRAFT":
         raise HTTPException(409, "只有草稿可以创建订单")
@@ -345,7 +355,7 @@ def submit_order(payment_id: int, payload: WorkflowAction, current_user: User = 
 
 
 @app.post("/api/payments/{payment_id}/confirm-transfer", response_model=PaymentOut)
-def confirm_transfer(payment_id: int, payload: WorkflowAction, current_user: User = Depends(require_roles(ROLE_ORDER_CREATOR)), db: Session = Depends(get_db)):
+def confirm_transfer(payment_id: int, payload: WorkflowAction, current_user: ReadyUser, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
     if payment.status != "WAITING_TRANSFER":
         raise HTTPException(409, "当前状态不能确认转账")
@@ -359,7 +369,7 @@ def confirm_transfer(payment_id: int, payload: WorkflowAction, current_user: Use
 
 
 @app.post("/api/payments/{payment_id}/confirm-authorization", response_model=PaymentOut)
-def confirm_authorization(payment_id: int, payload: WorkflowAction, current_user: User = Depends(require_roles(ROLE_REVIEWER)), db: Session = Depends(get_db)):
+def confirm_authorization(payment_id: int, payload: WorkflowAction, current_user: ReadyUser, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
     if payment.status != "WAITING_AUTHORIZATION":
         raise HTTPException(409, "当前状态不能确认授权")
@@ -380,7 +390,7 @@ def confirm_authorization(payment_id: int, payload: WorkflowAction, current_user
 
 
 @app.post("/api/payments/{payment_id}/return", response_model=PaymentOut)
-def return_payment(payment_id: int, payload: ReturnAction, current_user: User = Depends(require_roles(ROLE_REVIEWER)), db: Session = Depends(get_db)):
+def return_payment(payment_id: int, payload: ReturnAction, current_user: ReadyUser, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
     if payment.status in ("DRAFT", "COMPLETED"):
         raise HTTPException(409, "当前状态不能退回上一阶段")
@@ -398,8 +408,6 @@ async def upload_receipt(
     payment = payment_or_404(db, payment_id)
     if payment.payment_type == "INTERNAL":
         raise HTTPException(409, "内部转账无需上传 PDF 回单")
-    if payment.status not in ("WAITING_PDF", "COMPLETED"):
-        raise HTTPException(409, "仅等待上传 PDF 或已完成记录可以上传回单")
     if file.content_type != "application/pdf" or not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(415, "仅支持 PDF 格式")
     content = await file.read(settings.max_pdf_size_mb * 1024 * 1024 + 1)
@@ -446,10 +454,6 @@ def delete_receipt(payment_id: int, receipt_id: int, current_user: ReadyUser, db
     receipt = next((item for item in payment.receipts if item.id == receipt_id and not item.deleted), None)
     if not receipt:
         raise HTTPException(404, "PDF 不存在或已删除")
-    if payment.status == "COMPLETED" and len(visible_receipts(payment)) <= 1:
-        raise HTTPException(409, "已完成记录必须保留至少一份回单")
-    if receipt.uploaded_by != current_user.name and current_user.role != ROLE_REVIEWER:
-        raise HTTPException(403, "只能删除本人上传的文件，审核人可以删除任意文件")
     receipt.deleted = True
     receipt.deleted_by = current_user.name
     receipt.deleted_at = datetime.now()
@@ -459,24 +463,25 @@ def delete_receipt(payment_id: int, receipt_id: int, current_user: ReadyUser, db
 
 
 @app.post("/api/payments/{payment_id}/complete", response_model=PaymentOut)
-def complete_payment(payment_id: int, payload: CompleteAction, current_user: User = Depends(require_roles(ROLE_REVIEWER)), db: Session = Depends(get_db)):
+def complete_payment(payment_id: int, payload: CompleteAction, current_user: ReadyUser, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
     if payment.payment_type == "INTERNAL":
         raise HTTPException(409, "内部转账在授权确认后自动完成")
     if payment.status != "WAITING_PDF":
         raise HTTPException(409, "当前状态不能完成付款")
-    if not visible_receipts(payment):
-        raise HTTPException(409, "至少上传一份 PDF 后才能完成")
+    has_receipt = bool(visible_receipts(payment))
+    if not has_receipt and not payload.skip_receipt:
+        raise HTTPException(409, "未上传 PDF；如需继续，请明确选择跳过回单")
     payment.status = "COMPLETED"
     payment.current_handler = "—"
     payment.completed_at = datetime.now()
-    audit(payment, current_user.name, "COMPLETE", "确认凭证完整并完成付款", payload.note)
+    audit(payment, current_user.name, "COMPLETE", "确认凭证完整并完成付款" if has_receipt else "跳过 PDF 回单并完成付款", payload.note)
     db.commit()
     return payment_or_404(db, payment_id)
 
 
 @app.post("/api/payments/{payment_id}/cancel-completion", response_model=PaymentOut)
-def cancel_completion(payment_id: int, payload: ReturnAction, current_user: User = Depends(require_roles(ROLE_REVIEWER)), db: Session = Depends(get_db)):
+def cancel_completion(payment_id: int, payload: ReturnAction, current_user: ReadyUser, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
     if payment.status != "COMPLETED":
         raise HTTPException(409, "该记录尚未完成")
@@ -517,8 +522,6 @@ async def import_database_file(
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise HTTPException(422, "导入文件不是有效 JSON") from exc
     result = import_database(db, payload)
-    merge_account_aliases(db)
-    normalize_account_metadata(db)
     return {"message": "数据库导入完成，PDF 文件不包含在数据库导入中", **result}
 
 

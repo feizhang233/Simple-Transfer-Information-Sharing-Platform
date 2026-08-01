@@ -10,7 +10,6 @@ class Settings(BaseSettings):
     upload_dir: Path = Path("uploads")
     cors_origins: str = "http://localhost:3000"
     max_pdf_size_mb: int = 20
-    seed_screenshot_data: bool = True
     initial_user_password: str = "ChangeMe123!"
     session_ttl_hours: int = 12
 

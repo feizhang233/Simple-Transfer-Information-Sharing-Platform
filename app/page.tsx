@@ -91,7 +91,8 @@ type Payment = {
   businessNo: string;
   type: PaymentType;
   paymentDate: string;
-  accountId: number;
+  accountId?: number;
+  sourceAccountName: string;
   amount: number;
   purpose: string;
   note: string;
@@ -117,7 +118,7 @@ const statusMeta: Record<PaymentStatus, { label: string; short: string; descript
   DRAFT: { label: "草稿", short: "草稿", description: "等待订单创建人处理" },
   WAITING_TRANSFER: { label: "等待转账", short: "待转账", description: "等待转账人员处理" },
   WAITING_AUTHORIZATION: { label: "等待授权", short: "待授权", description: "等待授权人员确认" },
-  WAITING_PDF: { label: "等待上传 PDF", short: "待回单", description: "等待上传银行回单" },
+  WAITING_PDF: { label: "回单处理", short: "待回单", description: "可上传或跳过银行回单" },
   COMPLETED: { label: "已完成", short: "已完成", description: "付款流程已完成" },
 };
 
@@ -137,7 +138,8 @@ function apiAccount(item: Record<string, unknown>): Account {
 function apiPayment(item: Record<string, unknown>): Payment {
   return {
     id: Number(item.id), businessNo: String(item.business_no), type: item.payment_type as PaymentType, paymentDate: String(item.payment_date),
-    accountId: Number(item.account_id), transferInAccountId: item.transfer_in_account_id ? Number(item.transfer_in_account_id) : undefined,
+    accountId: item.account_id ? Number(item.account_id) : undefined, transferInAccountId: item.transfer_in_account_id ? Number(item.transfer_in_account_id) : undefined,
+    sourceAccountName: String(item.source_account_name ?? ""),
     amount: Number(item.amount), purpose: String(item.purpose), note: String(item.note ?? ""), createdBy: String(item.created_by),
     payeeName: item.payee_name ? String(item.payee_name) : undefined, payeeBank: item.payee_bank ? String(item.payee_bank) : undefined, payeeAccount: item.payee_account ? String(item.payee_account) : undefined,
     status: item.status as PaymentStatus, currentHandler: String(item.current_handler), createdAt: String(item.created_at).replace("T", " "), updatedAt: String(item.updated_at).replace("T", " "),
@@ -213,13 +215,14 @@ export default function Home() {
     const company = companyFilter.trim().toLowerCase();
     return payments.filter((item) => {
       const recipient = item.type === "EXTERNAL" ? item.payeeName ?? "" : accountMap.get(item.transferInAccountId ?? 0)?.name ?? "";
-      const text = `${item.businessNo} ${item.purpose} ${recipient} ${accountMap.get(item.accountId)?.name ?? ""}`.toLowerCase();
+      const sourceAccount = item.sourceAccountName || accountMap.get(item.accountId ?? 0)?.name || "";
+      const text = `${item.businessNo} ${item.purpose} ${recipient} ${sourceAccount}`.toLowerCase();
       return (activeStatus === "ALL" || item.status === activeStatus)
         && (typeFilter === "ALL" || item.type === typeFilter)
         && (accountFilter === "ALL" || item.accountId === accountFilter)
         && (!keyword || text.includes(keyword))
         && (!payee || recipient.toLowerCase().includes(payee))
-        && (!company || `${recipient} ${accountMap.get(item.accountId)?.name ?? ""}`.toLowerCase().includes(company))
+        && (!company || `${recipient} ${sourceAccount}`.toLowerCase().includes(company))
         && (!dateFrom || item.paymentDate >= dateFrom)
         && (!dateTo || item.paymentDate <= dateTo);
     });
@@ -309,7 +312,7 @@ export default function Home() {
         }[action];
         const body = action === "return" || action === "uncomplete"
           ? { reason: note }
-          : { occurred_on: action === "transfer" || action === "authorize" ? date : undefined, note };
+          : { occurred_on: action === "transfer" || action === "authorize" ? date : undefined, note, skip_receipt: action === "complete" && selected.receipts.length === 0 };
         response = await apiRequest(`/payments/${selected.id}/${path}`, authToken, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       }
       replacePayment(response);
@@ -325,7 +328,7 @@ export default function Home() {
     if (!authToken) return;
     const form = new FormData(event.currentTarget);
     const type = String(form.get("type")) as PaymentType;
-    const accountId = Number(form.get("accountId"));
+    const accountId = type === "INTERNAL" ? Number(form.get("accountId")) : undefined;
     const transferInAccountId = Number(form.get("transferInAccountId")) || undefined;
     const amount = Number(form.get("amount"));
     if (!(amount > 0)) return notify("付款金额必须大于零");
@@ -333,23 +336,25 @@ export default function Home() {
     const data = {
       payment_type: type,
       payment_date: String(form.get("paymentDate")),
-      account_id: accountId,
+      account_id: type === "INTERNAL" ? accountId : null,
       transfer_in_account_id: type === "INTERNAL" ? transferInAccountId : null,
+      source_account_name: type === "EXTERNAL" ? String(form.get("sourceAccountName")).trim() : null,
       amount,
       purpose: String(form.get("purpose")),
       note: String(form.get("note") || ""),
       payee_name: type === "EXTERNAL" ? String(form.get("payeeName")) : null,
       payee_bank: type === "EXTERNAL" ? String(form.get("payeeBank")) : null,
       payee_account: type === "EXTERNAL" ? String(form.get("payeeAccount")) : null,
+      status: drawerMode === "edit-payment" ? String(form.get("status")) : undefined,
     };
     try {
       const response = drawerMode === "edit-payment" && selected
-        ? await apiRequest<Record<string, unknown>>(`/payments/${selected.id}`, authToken, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, change_note: "更新草稿资料" }) })
+        ? await apiRequest<Record<string, unknown>>(`/payments/${selected.id}`, authToken, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, change_note: "更新付款资料" }) })
         : await apiRequest<Record<string, unknown>>("/payments", authToken, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
       const next = apiPayment(response);
       setPayments((items) => drawerMode === "edit-payment" ? items.map((item) => item.id === next.id ? next : item) : [next, ...items]);
       setSelectedId(next.id);
-      notify(drawerMode === "edit-payment" ? "草稿已保存" : "付款草稿已创建，等待大博创建订单");
+      notify(drawerMode === "edit-payment" ? "付款记录已更新" : "付款草稿已创建");
       setDrawerMode("detail");
     } catch (error) {
       notify(error instanceof Error ? error.message : "保存失败");
@@ -539,7 +544,6 @@ export default function Home() {
   }
 
   const currentUserName = currentUser.name;
-  const canDraft = currentUser.role === "DRAFTER";
   const canReview = currentUser.role === "REVIEWER";
 
   return (
@@ -580,14 +584,14 @@ export default function Home() {
         </header>
 
         {page === "dashboard" && (
-          <Dashboard currentUser={currentUserName} payments={payments} accounts={accounts} counts={counts} totals={totals} canCreate={canDraft} onNavigate={navigate} onSelect={(id) => { setSelectedId(id); navigate("payments"); }} onCreate={() => { setDrawerMode("new-payment"); setPage("payments"); }} />
+          <Dashboard currentUser={currentUserName} payments={payments} accounts={accounts} counts={counts} totals={totals} canCreate onNavigate={navigate} onSelect={(id) => { setSelectedId(id); navigate("payments"); }} onCreate={() => { setDrawerMode("new-payment"); setPage("payments"); }} />
         )}
 
         {page === "payments" && (
           <section className="page payments-page">
             <div className="page-heading">
               <div><span className="eyebrow">PAYMENT CENTER</span><h1>付款管理</h1><p>集中处理付款、授权与银行回单，确保每笔资金流转清晰可追溯。</p></div>
-              <div className="heading-actions"><button className="button secondary" onClick={exportExcel}><Download size={17} />导出 Excel</button>{canDraft && <button className="button primary" onClick={() => setDrawerMode("new-payment")}><Plus size={18} />新增付款</button>}</div>
+              <div className="heading-actions"><button className="button secondary" onClick={exportExcel}><Download size={17} />导出 Excel</button><button className="button primary" onClick={() => setDrawerMode("new-payment")}><Plus size={18} />新增付款</button></div>
             </div>
 
             <div className="status-tabs" role="tablist">
@@ -614,10 +618,11 @@ export default function Home() {
                     <tbody>
                       {filteredPayments.map((item) => {
                         const recipient = item.type === "EXTERNAL" ? item.payeeName : accountMap.get(item.transferInAccountId ?? 0)?.name;
+                        const sourceAccount = item.sourceAccountName || accountMap.get(item.accountId ?? 0)?.name || "—";
                         return <tr key={item.id} className={selectedId === item.id && drawerMode === "detail" ? "selected" : ""} onClick={() => { setSelectedId(item.id); setDrawerMode("detail"); }}>
                           <td><b className="business-no">{item.businessNo}</b><span className="subtext">创建于 {item.createdAt.slice(5)}</span></td>
                           <td><span className={`type-badge ${item.type.toLowerCase()}`}>{item.type === "EXTERNAL" ? "对外" : "内部"}</span><span className="date-text">{item.paymentDate}</span></td>
-                          <td><b>{accountMap.get(item.accountId)?.name}</b><span className="subtext">{accountMap.get(item.accountId)?.bank.split(" · ")[0]}</span></td>
+                          <td><b>{sourceAccount}</b><span className="subtext">{item.type === "EXTERNAL" ? "自由填写" : accountMap.get(item.accountId ?? 0)?.bank.split(" · ")[0]}</span></td>
                           <td><b>{recipient}</b><span className="subtext truncate">{item.purpose}</span></td>
                           <td className="amount-cell"><b>{money.format(item.amount)}</b></td>
                           <td><span className={`status-pill ${item.status.toLowerCase()}`}><i />{statusMeta[item.status].short}</span></td>
@@ -632,7 +637,7 @@ export default function Home() {
               </div>
 
               <aside className={`detail-panel ${drawerMode === "new-payment" || drawerMode === "edit-payment" ? "payment-form-drawer" : ""}`}>
-                {drawerMode === "detail" && selected && <PaymentDetail payment={selected} accounts={accounts} role={currentUser.role} currentUserName={currentUserName} onClose={() => setSelectedId(0)} onEdit={() => setDrawerMode("edit-payment")} onAction={setAction} onDeleteReceipt={deleteReceipt} onPreview={(receipt) => previewFile(`/payments/${selected.id}/receipts/${receipt.id}/preview`)} onDownload={(receipt) => downloadFile(`/payments/${selected.id}/receipts/${receipt.id}/download`, receipt.filename)} />}
+                {drawerMode === "detail" && selected && <PaymentDetail payment={selected} accounts={accounts} onClose={() => setSelectedId(0)} onEdit={() => setDrawerMode("edit-payment")} onAction={setAction} onDeleteReceipt={deleteReceipt} onPreview={(receipt) => previewFile(`/payments/${selected.id}/receipts/${receipt.id}/preview`)} onDownload={(receipt) => downloadFile(`/payments/${selected.id}/receipts/${receipt.id}/download`, receipt.filename)} />}
                 {(drawerMode === "new-payment" || drawerMode === "edit-payment") && <PaymentForm mode={drawerMode} payment={drawerMode === "edit-payment" ? selected : undefined} accounts={accounts} onSubmit={handlePaymentSubmit} onClose={() => setDrawerMode("detail")} />}
               </aside>
             </div>
@@ -653,6 +658,7 @@ export default function Home() {
 
 function Dashboard({ currentUser, payments, accounts, counts, totals, canCreate, onNavigate, onSelect, onCreate }: { currentUser: string; payments: Payment[]; accounts: Account[]; counts: Record<PaymentStatus, number>; totals: Record<PaymentStatus, number>; canCreate: boolean; onNavigate: (page: Page, status?: PaymentStatus | "ALL") => void; onSelect: (id: number) => void; onCreate: () => void }) {
   const accountMap = new Map(accounts.map((account) => [account.id, account]));
+  const todayLabel = new Intl.DateTimeFormat("en-US", { weekday: "long", day: "2-digit", month: "long" }).format(new Date()).toUpperCase();
   const openCount = counts.DRAFT + counts.WAITING_TRANSFER + counts.WAITING_AUTHORIZATION + counts.WAITING_PDF;
   const openAmount = totals.DRAFT + totals.WAITING_TRANSFER + totals.WAITING_AUTHORIZATION + totals.WAITING_PDF;
   const attentionItems = payments.filter((item) => item.status !== "COMPLETED").sort((a, b) => a.paymentDate.localeCompare(b.paymentDate)).slice(0, 16);
@@ -683,7 +689,7 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, canCreate,
   }, { cursor: 0, parts: [] as string[] }).parts.join(", ");
   return <section className="page dashboard-page">
     <div className="dashboard-hero">
-      <div><span className="eyebrow">SATURDAY · 01 AUGUST</span><h1>你好，{currentUser}</h1><p>目前有 <b>{openCount} 笔</b>付款正在处理中，待处理金额共 <b>{money.format(openAmount)}</b>。</p></div>
+      <div><span className="eyebrow">{todayLabel}</span><h1>你好，{currentUser}</h1><p>目前有 <b>{openCount} 笔</b>付款正在处理中，待处理金额共 <b>{money.format(openAmount)}</b>。</p></div>
       {canCreate && <button className="button primary" onClick={onCreate}><Plus size={18} />新增付款</button>}
     </div>
 
@@ -761,8 +767,10 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, canCreate,
   </section>;
 }
 
-function PaymentDetail({ payment, accounts, role, currentUserName, onClose, onEdit, onAction, onDeleteReceipt, onPreview, onDownload }: { payment: Payment; accounts: Account[]; role: UserRole; currentUserName: string; onClose: () => void; onEdit: () => void; onAction: (action: ActionType) => void; onDeleteReceipt: (id: number) => void; onPreview: (receipt: Receipt) => void; onDownload: (receipt: Receipt) => void }) {
+function PaymentDetail({ payment, accounts, onClose, onEdit, onAction, onDeleteReceipt, onPreview, onDownload }: { payment: Payment; accounts: Account[]; onClose: () => void; onEdit: () => void; onAction: (action: ActionType) => void; onDeleteReceipt: (id: number) => void; onPreview: (receipt: Receipt) => void; onDownload: (receipt: Receipt) => void }) {
   const accountMap = new Map(accounts.map((account) => [account.id, account]));
+  const linkedSourceAccount = accountMap.get(payment.accountId ?? 0);
+  const sourceAccount = payment.sourceAccountName || linkedSourceAccount?.name || "未填写";
   const progressStatuses: PaymentStatus[] = payment.type === "INTERNAL" ? ["DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "COMPLETED"] : statusOrder;
   const stepIndex = Math.max(0, progressStatuses.indexOf(payment.status));
   const recipient = payment.type === "EXTERNAL" ? payment.payeeName : accountMap.get(payment.transferInAccountId ?? 0)?.name;
@@ -781,11 +789,11 @@ function PaymentDetail({ payment, accounts, role, currentUserName, onClose, onEd
       </section>
 
       <section className="detail-section">
-        <div className="section-title"><h3>付款信息</h3>{payment.status === "DRAFT" && role === "DRAFTER" && <button onClick={onEdit}><Pencil size={15} />编辑</button>}</div>
+        <div className="section-title"><h3>付款信息</h3><button onClick={onEdit}><Pencil size={15} />编辑</button></div>
         <div className="amount-hero"><span>付款金额</span><strong>{money.format(payment.amount)}</strong><em>{payment.type === "EXTERNAL" ? "对外付款" : "账户间内部转账"}</em></div>
         <dl className="detail-grid">
           <div><dt>付款日期</dt><dd>{payment.paymentDate}</dd></div><div><dt>录入人</dt><dd>{payment.createdBy}</dd></div>
-          <div className="full"><dt>付款账户</dt><dd>{accountMap.get(payment.accountId)?.name}<small>{accountMap.get(payment.accountId)?.bank} · {maskAccount(accountMap.get(payment.accountId)?.accountNo ?? "")}</small></dd></div>
+          <div className="full"><dt>付款账户</dt><dd>{sourceAccount}<small>{payment.type === "EXTERNAL" ? "自由填写" : `${linkedSourceAccount?.bank} · ${maskAccount(linkedSourceAccount?.accountNo ?? "")}`}</small></dd></div>
           <div className="full"><dt>{payment.type === "EXTERNAL" ? "收款方" : "转入账户"}</dt><dd>{recipient}<small>{payment.type === "EXTERNAL" ? `${payment.payeeBank} · ${maskAccount(payment.payeeAccount ?? "")}` : `${accountMap.get(payment.transferInAccountId ?? 0)?.bank} · ${maskAccount(accountMap.get(payment.transferInAccountId ?? 0)?.accountNo ?? "")}`}</small></dd></div>
           <div className="full"><dt>付款用途</dt><dd>{payment.purpose}</dd></div>
           {payment.note && <div className="full"><dt>备注</dt><dd>{payment.note}</dd></div>}
@@ -797,7 +805,7 @@ function PaymentDetail({ payment, accounts, role, currentUserName, onClose, onEd
         <div className="empty-file"><ShieldCheck size={21} /><span><b>内部转账无需 PDF 回单</b><em>授权确认后系统将直接完成本笔转账</em></span></div>
       </section> : <section className="detail-section">
         <div className="section-title"><h3>银行回单</h3><span className="file-count">{payment.receipts.length} 个文件</span></div>
-        {payment.receipts.length > 0 ? <div className="file-list">{payment.receipts.map((file) => <div key={file.id} className="file-item"><span className="pdf-icon">PDF</span><span><b>{file.filename}</b><em>{file.size} · {file.uploadedBy} 上传于 {file.uploadedAt}</em></span><button aria-label="预览" onClick={() => onPreview(file)}><Eye size={16} /></button><button aria-label="下载" onClick={() => onDownload(file)}><Download size={16} /></button>{(role === "REVIEWER" || file.uploadedBy === currentUserName) && <button aria-label="删除" onClick={() => onDeleteReceipt(file.id)}><Trash2 size={16} /></button>}</div>)}</div> : <div className="empty-file"><Paperclip size={21} /><span><b>{payment.status === "COMPLETED" ? "历史记录未附 PDF" : "尚未上传银行回单"}</b><em>{payment.status === "WAITING_PDF" ? "请上传 PDF 并确认凭证完整" : payment.status === "COMPLETED" ? "该记录已按批量规则设置为完成" : "进入回单阶段后可上传文件"}</em></span></div>}
+        {payment.receipts.length > 0 ? <div className="file-list">{payment.receipts.map((file) => <div key={file.id} className="file-item"><span className="pdf-icon">PDF</span><span><b>{file.filename}</b><em>{file.size} · {file.uploadedBy} 上传于 {file.uploadedAt}</em></span><button aria-label="预览" onClick={() => onPreview(file)}><Eye size={16} /></button><button aria-label="下载" onClick={() => onDownload(file)}><Download size={16} /></button><button aria-label="删除" onClick={() => onDeleteReceipt(file.id)}><Trash2 size={16} /></button></div>)}</div> : <div className="empty-file"><Paperclip size={21} /><span><b>{payment.status === "COMPLETED" ? "本记录未附 PDF" : "尚未上传银行回单"}</b><em>{payment.status === "WAITING_PDF" ? "可以上传 PDF，也可以直接选择跳过并完成" : payment.status === "COMPLETED" ? "PDF 为可选附件，未上传不影响完成状态" : "PDF 为可选附件，可在回单阶段上传或跳过"}</em></span></div>}
       </section>}
 
       <section className="detail-section log-section">
@@ -806,13 +814,13 @@ function PaymentDetail({ payment, accounts, role, currentUserName, onClose, onEd
       </section>
     </div>
     <div className="panel-actions">
-      {payment.status === "DRAFT" && role === "ORDER_CREATOR" && <button className="button primary grow" onClick={() => onAction("submit")}><ArrowRight size={18} />创建订单</button>}
-      {payment.status === "WAITING_TRANSFER" && role === "ORDER_CREATOR" && <button className="button primary grow" onClick={() => onAction("transfer")}><ArrowUpRight size={18} />确认转账</button>}
-      {payment.status === "WAITING_AUTHORIZATION" && role === "REVIEWER" && <button className="button primary grow" onClick={() => onAction("authorize")}><ShieldCheck size={18} />{payment.type === "INTERNAL" ? "确认授权并完成" : "确认授权"}</button>}
+      {payment.status === "DRAFT" && <button className="button primary grow" onClick={() => onAction("submit")}><ArrowRight size={18} />创建订单</button>}
+      {payment.status === "WAITING_TRANSFER" && <button className="button primary grow" onClick={() => onAction("transfer")}><ArrowUpRight size={18} />确认转账</button>}
+      {payment.status === "WAITING_AUTHORIZATION" && <button className="button primary grow" onClick={() => onAction("authorize")}><ShieldCheck size={18} />{payment.type === "INTERNAL" ? "确认授权并完成" : "确认授权"}</button>}
       {payment.type === "EXTERNAL" && payment.status === "WAITING_PDF" && <button className="button secondary grow" onClick={() => onAction("upload")}><Upload size={18} />上传 PDF</button>}
-      {payment.type === "EXTERNAL" && payment.status === "WAITING_PDF" && role === "REVIEWER" && <button className="button primary grow" onClick={() => onAction("complete")}><CheckCircle2 size={18} />确认完成</button>}
-      {payment.status === "COMPLETED" && role === "REVIEWER" && <button className="button secondary grow" onClick={() => onAction("uncomplete")}><RotateCcw size={17} />取消完成</button>}
-      {payment.status !== "DRAFT" && payment.status !== "COMPLETED" && role === "REVIEWER" && <button className="button secondary" onClick={() => onAction("return")}><ArrowLeft size={17} />退回</button>}
+      {payment.type === "EXTERNAL" && payment.status === "WAITING_PDF" && <button className="button primary grow" onClick={() => onAction("complete")}><CheckCircle2 size={18} />{payment.receipts.length ? "确认完成" : "跳过 PDF 并完成"}</button>}
+      {payment.status === "COMPLETED" && <button className="button secondary grow" onClick={() => onAction("uncomplete")}><RotateCcw size={17} />取消完成</button>}
+      {payment.status !== "DRAFT" && payment.status !== "COMPLETED" && <button className="button secondary" onClick={() => onAction("return")}><ArrowLeft size={17} />退回</button>}
     </div>
   </>;
 }
@@ -823,15 +831,17 @@ function PaymentForm({ mode, payment, accounts, onSubmit, onClose }: { mode: Dra
   const [transferTargetId, setTransferTargetId] = useState<number | "">(payment?.transferInAccountId ?? "");
   const activeAccounts = accounts.filter((account) => account.active || account.id === payment?.accountId);
   const internalTargetAccounts = activeAccounts.filter((account) => account.id !== sourceAccountId);
+  const sourceAccountName = payment?.sourceAccountName || accounts.find((account) => account.id === payment?.accountId)?.name || "";
   return <form className="drawer-form" onSubmit={onSubmit}>
-    <div className="panel-header form-header"><div><span className="eyebrow">{mode === "edit-payment" ? "EDIT PAYMENT" : "NEW PAYMENT"}</span><h2>{mode === "edit-payment" ? "编辑付款草稿" : "新增付款草稿"}</h2><p>{mode === "edit-payment" ? payment?.businessNo : "完整填写后保存草稿，再由大博创建订单"}</p></div><button type="button" className="icon-button panel-close" onClick={onClose}><X size={19} /></button></div>
+    <div className="panel-header form-header"><div><span className="eyebrow">{mode === "edit-payment" ? "EDIT PAYMENT" : "NEW PAYMENT"}</span><h2>{mode === "edit-payment" ? "编辑付款记录" : "新增付款记录"}</h2><p>{mode === "edit-payment" ? `${payment?.businessNo} · 所有字段与流程状态均可修改` : "填写基础信息后保存，后续可随时继续修改"}</p></div><button type="button" className="icon-button panel-close" onClick={onClose}><X size={19} /></button></div>
     <div className="panel-scroll form-scroll">
-      <div className="form-section"><h3>付款类型</h3><div className="segmented"><label className={type === "EXTERNAL" ? "active" : ""}><input type="radio" name="type" value="EXTERNAL" checked={type === "EXTERNAL"} onChange={() => setType("EXTERNAL")} /><Building2 size={18} /><span><b>对外付款</b><em>外部收款账户可自由填写</em></span></label><label className={type === "INTERNAL" ? "active" : ""}><input type="radio" name="type" value="INTERNAL" checked={type === "INTERNAL"} onChange={() => setType("INTERNAL")} /><ArrowRight size={18} /><span><b>内部转账</b><em>从常用银行账户下拉选择</em></span></label></div></div>
+      <div className="form-section"><h3>付款类型</h3><div className="segmented"><label className={type === "EXTERNAL" ? "active" : ""}><input type="radio" name="type" value="EXTERNAL" checked={type === "EXTERNAL"} onChange={() => setType("EXTERNAL")} /><Building2 size={18} /><span><b>对外付款</b><em>付款与收款账户均可自由填写</em></span></label><label className={type === "INTERNAL" ? "active" : ""}><input type="radio" name="type" value="INTERNAL" checked={type === "INTERNAL"} onChange={() => setType("INTERNAL")} /><ArrowRight size={18} /><span><b>内部转账</b><em>从常用银行账户中选择</em></span></label></div></div>
       <div className="form-section"><h3>通用信息</h3><div className="form-grid">
-        <label><span>付款日期 <i>*</i></span><div className="input-wrap"><CalendarDays size={17} /><input required name="paymentDate" type="date" defaultValue={payment?.paymentDate ?? "2026-08-01"} /></div></label>
+        <label><span>付款日期 <i>*</i></span><div className="input-wrap"><CalendarDays size={17} /><input required name="paymentDate" type="date" defaultValue={payment?.paymentDate ?? new Date().toISOString().slice(0, 10)} /></div></label>
         <label><span>付款金额 <i>*</i></span><div className="input-wrap"><CircleDollarSign size={17} /><input required name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" defaultValue={payment?.amount} /></div></label>
-        <label className="full"><span>{type === "INTERNAL" ? "转出账户" : "付款账户"} <i>*</i></span><div className="input-wrap"><Landmark size={17} /><select required name="accountId" value={sourceAccountId} onChange={(event) => { const nextId = Number(event.target.value); setSourceAccountId(nextId); if (transferTargetId === nextId) setTransferTargetId(""); }}><option value="" disabled>选择平台银行账户</option><optgroup label="常用银行账户">{activeAccounts.map((account) => <option key={account.id} value={account.id}>{account.name} · {account.bank} · {maskAccount(account.accountNo)}</option>)}</optgroup></select><ChevronDown size={15} /></div><small className="field-help">资金从平台维护的银行账户中转出。</small></label>
+        {type === "EXTERNAL" ? <label className="full"><span>付款账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><input required name="sourceAccountName" defaultValue={sourceAccountName} placeholder="自由填写付款账户名称或标识" /></div><small className="field-help">无需预先维护账户，也不使用下拉框。</small></label> : <label className="full"><span>转出账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><select required name="accountId" value={sourceAccountId} onChange={(event) => { const nextId = Number(event.target.value); setSourceAccountId(nextId); if (transferTargetId === nextId) setTransferTargetId(""); }}><option value="" disabled>选择平台银行账户</option><optgroup label="常用银行账户">{activeAccounts.map((account) => <option key={account.id} value={account.id}>{account.name} · {account.bank} · {maskAccount(account.accountNo)}</option>)}</optgroup></select><ChevronDown size={15} /></div><small className="field-help">内部转账需要关联平台维护的账户。</small></label>}
         <label className="full"><span>付款用途 <i>*</i></span><div className="input-wrap align-start"><FileText size={17} /><textarea required name="purpose" rows={2} placeholder="简要说明这笔付款的业务用途" defaultValue={payment?.purpose} /></div></label>
+        {mode === "edit-payment" && <label className="full"><span>流程状态 <i>*</i></span><div className="input-wrap"><RotateCcw size={17} /><select required name="status" defaultValue={payment?.status}>{statusOrder.map((status) => <option key={status} value={status}>{statusMeta[status].label}</option>)}</select><ChevronDown size={15} /></div><small className="field-help">可直接切换到任意状态，修改会写入操作记录。</small></label>}
       </div></div>
       {type === "EXTERNAL" ? <div className="form-section account-entry-section"><div className="form-section-heading"><div><h3>外部收款账户</h3><p>外部账户不受平台账户列表限制，可自由填写。</p></div><span className="entry-mode external">自由填写</span></div><div className="form-grid">
         <label className="full"><span>收款方名称 <i>*</i></span><div className="input-wrap"><Building2 size={17} /><input required name="payeeName" placeholder="请输入完整企业或个人名称" defaultValue={payment?.payeeName} /></div></label>
@@ -841,7 +851,7 @@ function PaymentForm({ mode, payment, accounts, onSubmit, onClose }: { mode: Dra
       <div className="form-section"><label><span>备注</span><div className="input-wrap align-start"><Pencil size={17} /><textarea name="note" rows={3} placeholder="选填，可补充付款要求或注意事项" defaultValue={payment?.note} /></div></label></div>
       <div className="security-note"><ShieldCheck size={18} /><span><b>信息安全</b><em>请勿填写网银密码、U 盾密码或短信验证码。</em></span></div>
     </div>
-    <div className="panel-actions"><button type="button" className="button secondary" onClick={onClose}>取消</button><button type="submit" className="button primary grow"><CheckCircle2 size={18} />{mode === "edit-payment" ? "保存草稿" : "保存草稿"}</button></div>
+    <div className="panel-actions"><button type="button" className="button secondary" onClick={onClose}>取消</button><button type="submit" className="button primary grow"><CheckCircle2 size={18} />{mode === "edit-payment" ? "保存修改" : "保存记录"}</button></div>
   </form>;
 }
 
@@ -882,8 +892,8 @@ function AccountForm({ account, mode, users, onSubmit, onClose }: { account?: Ac
         <label className="full"><span>银行账号 <i>*</i></span><div className="input-wrap"><CreditCard size={17} /><input required name="accountNo" defaultValue={account?.accountNo} placeholder="请输入银行账号" /></div></label>
       </div></div>
       <div className="form-section"><h3>U 盾保管</h3><div className="form-grid">
-        <label><span>转账盾保管人 <i>*</i></span><div className="input-wrap"><UserRound size={17} /><select required name="transferKeeper" defaultValue={account?.transferKeeper ?? "大博"}><option value="" disabled>选择成员</option>{users.map((user) => <option key={user}>{user}</option>)}</select><ChevronDown size={15} /></div></label>
-        <label><span>授权盾保管人 <i>*</i></span><div className="input-wrap"><ShieldCheck size={17} /><select required name="authKeeper" defaultValue={account?.authKeeper ?? "朱姐"}><option value="" disabled>选择成员</option>{users.map((user) => <option key={user}>{user}</option>)}</select><ChevronDown size={15} /></div></label>
+        <label><span>转账盾保管人 <i>*</i></span><div className="input-wrap"><UserRound size={17} /><select required name="transferKeeper" defaultValue={account?.transferKeeper ?? ""}><option value="" disabled>选择成员</option>{users.map((user) => <option key={user}>{user}</option>)}</select><ChevronDown size={15} /></div></label>
+        <label><span>授权盾保管人 <i>*</i></span><div className="input-wrap"><ShieldCheck size={17} /><select required name="authKeeper" defaultValue={account?.authKeeper ?? ""}><option value="" disabled>选择成员</option>{users.map((user) => <option key={user}>{user}</option>)}</select><ChevronDown size={15} /></div></label>
       </div></div>
       <div className="form-section"><label><span>备注</span><div className="input-wrap align-start"><Pencil size={17} /><textarea name="note" rows={3} defaultValue={account?.note} placeholder="账户用途或其他说明" /></div></label></div>
       {mode === "edit-account" && <label className="switch-row"><span><b>启用账户</b><em>停用后不可用于新付款，历史记录不受影响</em></span><input type="checkbox" name="active" defaultChecked={account?.active} /></label>}
@@ -917,7 +927,7 @@ function ProfileDialog({ user, onClose, onSubmit, onLogout }: { user: AppUser; o
       {!mustChange && <button type="button" className="icon-button dialog-close" onClick={onClose}><X size={19} /></button>}
       <span className="dialog-icon"><UserRound size={23} /></span>
       <h2>{mustChange ? "首次登录，请设置新密码" : "个人资料"}</h2>
-      <p>{mustChange ? "为了保护账户安全，请先修改初始密码。" : `当前角色：${roleMeta[user.role]}。你的权限会随角色自动生效。`}</p>
+      <p>{mustChange ? "为了保护账户安全，请先修改初始密码。" : `当前角色：${roleMeta[user.role]}。角色用于提示默认分工，付款流程可由团队成员协作编辑。`}</p>
       <div className="dialog-fields profile-fields">
         <label><span>当前密码</span><input name="currentPassword" type="password" required autoComplete="current-password" /></label>
         <label><span>用户名</span><input name="username" required pattern="[A-Za-z0-9_.-]+" defaultValue={user.username} /></label>
@@ -934,11 +944,13 @@ function ActionDialog({ action, payment, onClose, onSubmit, fileRef }: { action:
   const config = {
     submit: { icon: ArrowRight, title: "创建付款订单", description: "订单创建后，付款将进入等待转账。", submit: "创建订单", danger: false },
     transfer: { icon: ArrowUpRight, title: "确认已完成转账", description: "记录实际转账信息后，付款将进入等待授权。", submit: "确认转账", danger: false },
-    authorize: { icon: ShieldCheck, title: "确认银行授权", description: payment.type === "INTERNAL" ? "内部转账确认授权后将直接完成，无需上传 PDF 回单。" : "确认授权完成后，付款将进入等待上传 PDF。", submit: payment.type === "INTERNAL" ? "确认授权并完成" : "确认授权", danger: false },
-    upload: { icon: Upload, title: "上传银行 PDF 回单", description: "可上传多份 PDF；审核人确认凭证完整后再完成付款。", submit: "上传 PDF", danger: false },
-    complete: { icon: CheckCircle2, title: "确认凭证完整并完成", description: "系统将检查至少已上传一份 PDF，并归档本笔付款。", submit: "确认完成", danger: false },
+    authorize: { icon: ShieldCheck, title: "确认银行授权", description: payment.type === "INTERNAL" ? "内部转账确认授权后将直接完成，无需上传 PDF 回单。" : "确认授权后进入回单处理，可上传 PDF，也可选择跳过。", submit: payment.type === "INTERNAL" ? "确认授权并完成" : "确认授权", danger: false },
+    upload: { icon: Upload, title: "上传银行 PDF 回单", description: "PDF 是可选附件，可上传多份，也可以不上传并跳过。", submit: "上传 PDF", danger: false },
+    complete: payment.receipts.length
+      ? { icon: CheckCircle2, title: "确认凭证完整并完成", description: "已检测到 PDF 回单，确认后将归档本笔付款。", submit: "确认完成", danger: false }
+      : { icon: CheckCircle2, title: "跳过 PDF 并完成", description: "当前未上传 PDF。继续后会记录本次跳过操作，并直接完成付款。", submit: "确认跳过并完成", danger: false },
     return: { icon: ArrowLeft, title: "退回上一处理阶段", description: "请说明退回原因，操作会被记录在付款日志中。", submit: "确认退回", danger: true },
-    uncomplete: { icon: RotateCcw, title: "取消完成状态", description: payment.type === "INTERNAL" ? "内部转账将回到等待授权，可继续更正相关资料。" : "记录将回到等待上传 PDF，可继续更正相关资料。", submit: "取消完成", danger: true },
+    uncomplete: { icon: RotateCcw, title: "取消完成状态", description: payment.type === "INTERNAL" ? "内部转账将回到等待授权，可继续更正相关资料。" : "记录将回到回单处理，可继续补充或修改资料。", submit: "取消完成", danger: true },
   }[action];
   const Icon = config.icon;
   return <div className="dialog-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>

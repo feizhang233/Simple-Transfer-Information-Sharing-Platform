@@ -28,3 +28,24 @@ def migrate_legacy_user_schema(engine: Engine) -> None:
         )
         if not has_unique_username:
             connection.execute(text("CREATE UNIQUE INDEX ux_users_username ON users (username)"))
+
+
+def migrate_payment_flexibility_schema(engine: Engine) -> None:
+    """为对外付款增加自由填写账户，并在支持的数据库中放宽账户外键。"""
+    inspector = inspect(engine)
+    if "payments" not in inspector.get_table_names():
+        return
+    columns = {column["name"]: column for column in inspector.get_columns("payments")}
+    with engine.begin() as connection:
+        if "source_account_name" not in columns:
+            connection.execute(text("ALTER TABLE payments ADD COLUMN source_account_name VARCHAR(180) NULL"))
+        connection.execute(text(
+            "UPDATE payments SET source_account_name = "
+            "(SELECT bank_accounts.name FROM bank_accounts WHERE bank_accounts.id = payments.account_id) "
+            "WHERE source_account_name IS NULL AND account_id IS NOT NULL"
+        ))
+        if not columns.get("account_id", {}).get("nullable", True):
+            if engine.dialect.name in {"mysql", "mariadb"}:
+                connection.execute(text("ALTER TABLE payments MODIFY COLUMN account_id INTEGER NULL"))
+            elif engine.dialect.name == "postgresql":
+                connection.execute(text("ALTER TABLE payments ALTER COLUMN account_id DROP NOT NULL"))

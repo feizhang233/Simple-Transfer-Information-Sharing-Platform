@@ -1,6 +1,6 @@
-# MySQL 数据库快照
+# 本地数据库备份
 
-`snapshots/` 中的压缩 SQL 文件包含真实业务数据，只能保存在私有仓库中。
+`snapshots/` 仅用于开发者在本地临时保存数据库快照，目录已加入 `.gitignore`。不要将真实业务数据库、账户信息、回单元数据或生产环境导出文件提交到版本库。
 
 恢复到当前 Docker Compose 的 MySQL：
 
@@ -10,4 +10,4 @@ docker compose exec -T mysql sh -c \
 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" payment_platform'
 ```
 
-恢复前应先备份目标数据库，并确认 MySQL 容器状态正常。Git 中的文件是生成时点快照，不会自动包含之后新增或修改的数据。
+恢复前应先备份目标数据库，并确认 MySQL 容器状态正常。备份文件应通过受控的私有存储传递，并按照团队的数据保留规则及时清理。

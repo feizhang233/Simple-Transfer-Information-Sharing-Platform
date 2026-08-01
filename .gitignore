@@ -66,6 +66,7 @@ __pycache__/
 *.sqlite
 *.sqlite3
 *.sqlite-*
+*.sql
 *.dump
 *.dump.gz
 *.sql.gz
@@ -75,6 +76,7 @@ __pycache__/
 /backups/
 /backend/data/
 /backend/backups/
+/database/snapshots/
 
 # private bookkeeping imports and generated business files
 /backend/app/screenshot_transfers.json
@@ -88,9 +90,6 @@ payments_*.xlsx
 payments_*.xls
 payments_*.csv
 bank_receipt_*.pdf
-
-# Explicitly versioned MySQL snapshots (private repository only)
-!/database/snapshots/payment_platform_*.sql.gz
 
 # local production compose (site-specific ports / host bindings)
 docker-compose.yml

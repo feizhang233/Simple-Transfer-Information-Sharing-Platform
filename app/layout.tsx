@@ -8,7 +8,7 @@ export async function generateMetadata(): Promise<Metadata> {
   const protocol = requestHeaders.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
   const origin = `${protocol}://${host}`;
   const title = "款序 · 共享付款台";
-  const description = "三人协作的银行付款、授权与回单管理平台。";
+  const description = "面向小型团队的付款、授权与回单管理小程序。";
   return {
     title,
     description,
