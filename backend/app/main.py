@@ -31,7 +31,7 @@ from .schemas import (
     ReturnAction,
     WorkflowAction,
 )
-from .seed import seed_screenshot_transfers, sync_users
+from .seed import merge_account_aliases, seed_screenshot_transfers, sync_users
 from .workflow import previous_status
 
 settings = get_settings()
@@ -51,6 +51,7 @@ def startup() -> None:
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         sync_users(db)
+        merge_account_aliases(db)
         if settings.seed_screenshot_data:
             seed_screenshot_transfers(db)
 

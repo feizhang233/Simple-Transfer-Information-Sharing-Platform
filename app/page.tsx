@@ -106,9 +106,13 @@ type Payment = {
 
 const users = ["FEIZHANG", "大博", "朱姐"];
 
+const canonicalAccountName = (name: string) => name.startsWith("中安佳驿")
+  ? name.replace("中安佳驿", "佳驿")
+  : name;
+
 const importedAccountNames = Array.from(new Set([
-  ...screenshotTransfers.map((item) => item.source),
-  ...screenshotTransfers.filter((item) => item.internal).map((item) => item.target),
+  ...screenshotTransfers.map((item) => canonicalAccountName(item.source)),
+  ...screenshotTransfers.filter((item) => item.internal).map((item) => canonicalAccountName(item.target)),
 ]));
 
 const initialAccounts: Account[] = importedAccountNames.map((name, index) => ({
@@ -131,8 +135,8 @@ const initialPayments: Payment[] = screenshotTransfers.map((item, index) => {
     businessNo: `PAY-${item.date.replaceAll("-", "")}-${String(index + 1).padStart(4, "0")}`,
     type: item.internal ? "INTERNAL" : "EXTERNAL",
     paymentDate: item.date,
-    accountId: importedAccountId.get(item.source)!,
-    transferInAccountId: item.internal ? importedAccountId.get(item.target) : undefined,
+    accountId: importedAccountId.get(canonicalAccountName(item.source))!,
+    transferInAccountId: item.internal ? importedAccountId.get(canonicalAccountName(item.target)) : undefined,
     amount: item.amount,
     purpose: item.purpose,
     note: "来源：2026-08-01 用户截图导入",
@@ -151,7 +155,7 @@ const initialPayments: Payment[] = screenshotTransfers.map((item, index) => {
     completedAt: completed ? `${item.date} 18:00` : undefined,
     receipts: [],
     logs: [
-      { action: "导入历史转账", operator: "FEIZHANG", at: "2026-08-01 15:31", note: `${item.source} → ${item.target}` },
+      { action: "导入历史转账", operator: "FEIZHANG", at: "2026-08-01 15:31", note: `${canonicalAccountName(item.source)} → ${canonicalAccountName(item.target)}` },
       ...(completed ? [{ action: "历史记录设置为完成", operator: "FEIZHANG", at: "2026-08-01 15:31", note: "2026-08-01 以前记录批量完成" }] : []),
     ],
   } satisfies Payment;
@@ -490,6 +494,31 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, onNavigate
   const accountMap = new Map(accounts.map((account) => [account.id, account]));
   const openCount = counts.WAITING_TRANSFER + counts.WAITING_AUTHORIZATION + counts.WAITING_PDF;
   const openAmount = totals.WAITING_TRANSFER + totals.WAITING_AUTHORIZATION + totals.WAITING_PDF;
+  const attentionItems = payments.filter((item) => item.status !== "COMPLETED").slice(0, 8);
+  const activityItems = payments
+    .flatMap((payment) => payment.logs.map((log) => ({ ...log, payment })))
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, 10);
+  const recentDates = Array.from(new Set(payments.map((payment) => payment.paymentDate))).sort().slice(-7);
+  const trendItems = recentDates.map((paymentDate) => ({
+    paymentDate,
+    amount: payments.filter((payment) => payment.paymentDate === paymentDate).reduce((sum, payment) => sum + payment.amount, 0),
+  }));
+  const trendMax = Math.max(...trendItems.map((item) => item.amount), 1);
+  const chartColors: Record<PaymentStatus, string> = {
+    WAITING_TRANSFER: "#d79a24",
+    WAITING_AUTHORIZATION: "#7656ad",
+    WAITING_PDF: "#4b91b7",
+    COMPLETED: "#3d9a75",
+  };
+  const statusGradient = statusOrder.reduce((accumulator, status) => {
+    if (counts[status] <= 0) return accumulator;
+    const nextCursor = accumulator.cursor + (counts[status] / Math.max(payments.length, 1)) * 100;
+    return {
+      cursor: nextCursor,
+      parts: [...accumulator.parts, `${chartColors[status]} ${accumulator.cursor}% ${nextCursor}%`],
+    };
+  }, { cursor: 0, parts: [] as string[] }).parts.join(", ");
   return <section className="page dashboard-page">
     <div className="dashboard-hero">
       <div><span className="eyebrow">SATURDAY · 01 AUGUST</span><h1>你好，{currentUser}</h1><p>目前有 <b>{openCount} 笔</b>付款正在处理中，待处理金额共 <b>{money.format(openAmount)}</b>。</p></div>
@@ -504,16 +533,40 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, onNavigate
           <div className="metric-top"><span className="metric-icon"><Icon size={20} /></span><span className="metric-link">查看记录<ChevronRight size={15} /></span></div>
           <span className="metric-label">{statusMeta[status].label}</span>
           <strong>{counts[status]}</strong><em>笔</em>
-          <div className="metric-amount"><span>金额</span><b>{compactMoney(totals[status])}</b></div>
+          {status === "COMPLETED"
+            ? <div className="metric-amount completed-summary"><span>流程已归档</span><BadgeCheck size={17} /></div>
+            : <div className="metric-amount"><span>金额</span><b>{compactMoney(totals[status])}</b></div>}
         </button>;
       })}
+    </div>
+
+    <div className="dashboard-insights">
+      <div className="chart-card trend-card">
+        <div className="chart-heading"><div><span className="chart-kicker">PAYMENT TREND</span><h2>近期付款金额</h2><p>按最近 7 个付款日汇总</p></div><b>{compactMoney(trendItems.reduce((sum, item) => sum + item.amount, 0))}</b></div>
+        <div className="bar-chart" role="img" aria-label="最近七个付款日金额柱状图">
+          {trendItems.map((item) => <div className="bar-column" key={item.paymentDate}>
+            <span className="bar-value">{compactMoney(item.amount)}</span>
+            <span className="bar-track"><i style={{ height: `${Math.max(8, (item.amount / trendMax) * 100)}%` }} /></span>
+            <time>{item.paymentDate.slice(5).replace("-", "/")}</time>
+          </div>)}
+        </div>
+      </div>
+      <div className="chart-card status-chart-card">
+        <div className="chart-heading"><div><span className="chart-kicker">STATUS MIX</span><h2>付款状态分布</h2><p>共 {payments.length} 笔记录</p></div></div>
+        <div className="status-chart-body">
+          <div className="donut-chart" style={{ background: statusGradient ? `conic-gradient(${statusGradient})` : "#ece8ef" }}><span><b>{openCount}</b><em>处理中</em></span></div>
+          <div className="chart-legend">
+            {statusOrder.map((status) => <button key={status} onClick={() => onNavigate("payments", status)}><i style={{ background: chartColors[status] }} /><span>{statusMeta[status].label}</span><b>{counts[status]}</b></button>)}
+          </div>
+        </div>
+      </div>
     </div>
 
     <div className="dashboard-columns">
       <div className="dashboard-card attention-card">
         <div className="card-header"><div><h2>需要你的关注</h2><p>按最接近付款日期排序</p></div><button onClick={() => onNavigate("payments")}>查看全部<ArrowRight size={15} /></button></div>
         <div className="attention-list">
-          {payments.filter((item) => item.status !== "COMPLETED").slice(0, 4).map((item) => {
+          {attentionItems.map((item) => {
             const recipient = item.type === "EXTERNAL" ? item.payeeName : accountMap.get(item.transferInAccountId ?? 0)?.name;
             return <button key={item.id} onClick={() => onSelect(item.id)}>
               <span className={`attention-status ${item.status.toLowerCase()}`}>{item.status === "WAITING_TRANSFER" ? <ArrowUpRight size={17} /> : item.status === "WAITING_AUTHORIZATION" ? <ShieldCheck size={17} /> : <FileText size={17} />}</span>
@@ -522,13 +575,14 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, onNavigate
               <strong>{money.format(item.amount)}</strong><ChevronRight size={17} />
             </button>;
           })}
+          {attentionItems.length < 8 && <div className="attention-clear"><span><CheckCircle2 size={22} /></span><div><b>其余记录均已完成</b><em>当前只有 {attentionItems.length} 笔付款需要继续处理</em></div></div>}
         </div>
       </div>
 
       <div className="dashboard-card activity-card">
         <div className="card-header"><div><h2>最近动态</h2><p>团队最新操作记录</p></div><span className="live-dot"><i />实时</span></div>
         <div className="activity-list">
-          {payments.flatMap((payment) => payment.logs.map((log) => ({ ...log, payment }))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5).map((item, index) => <button key={`${item.payment.id}-${index}`} onClick={() => onSelect(item.payment.id)}>
+          {activityItems.map((item, index) => <button key={`${item.payment.id}-${index}`} onClick={() => onSelect(item.payment.id)}>
             <span className="avatar activity-avatar">{initials(item.operator)}</span>
             <span><b>{item.operator}</b> {item.action}<em>{item.payment.businessNo}</em></span>
             <time>{item.at.slice(5)}</time>

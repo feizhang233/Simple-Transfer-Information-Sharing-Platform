@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .models import BankAccount, OperationLog, Payment, User
@@ -13,6 +13,35 @@ IMPORT_TIME = datetime(2026, 8, 1, 15, 31)
 DATA_FILE = Path(__file__).with_name("screenshot_transfers.json")
 STATUS_RULE_ACTION = "IMPORT_STATUS_RULE_V2"
 ACTIVE_USERS = ("FEIZHANG", "大博", "朱姐")
+ACCOUNT_ALIASES = {
+    "中安佳驿工商": "佳驿工商",
+    "中安佳驿农商": "佳驿农商",
+    "中安佳驿邮政": "佳驿邮政",
+}
+
+
+def canonical_account_name(name: str) -> str:
+    return ACCOUNT_ALIASES.get(name, name)
+
+
+def merge_account_aliases(db: Session) -> int:
+    """合并中安佳驿与佳驿的同银行账户，并迁移所有付款关系。"""
+    merged = 0
+    for alias_name, canonical_name in ACCOUNT_ALIASES.items():
+        alias = db.scalar(select(BankAccount).where(BankAccount.name == alias_name))
+        if not alias:
+            continue
+        canonical = db.scalar(select(BankAccount).where(BankAccount.name == canonical_name))
+        if canonical:
+            db.execute(update(Payment).where(Payment.account_id == alias.id).values(account_id=canonical.id))
+            db.execute(update(Payment).where(Payment.transfer_in_account_id == alias.id).values(transfer_in_account_id=canonical.id))
+            db.delete(alias)
+        else:
+            alias.name = canonical_name
+        merged += 1
+    if merged:
+        db.commit()
+    return merged
 
 
 def sync_users(db: Session) -> None:
@@ -46,10 +75,11 @@ def load_screenshot_transfers() -> list[dict]:
 
 def seed_screenshot_transfers(db: Session) -> tuple[int, int]:
     """幂等导入截图中的账户标签和转账记录。"""
+    merge_account_aliases(db)
     rows = load_screenshot_transfers()
     account_names = list(dict.fromkeys([
-        *(row["source"] for row in rows),
-        *(row["target"] for row in rows if row["internal"]),
+        *(canonical_account_name(row["source"]) for row in rows),
+        *(canonical_account_name(row["target"]) for row in rows if row["internal"]),
     ]))
     accounts_by_name = {
         account.name: account
@@ -106,8 +136,8 @@ def seed_screenshot_transfers(db: Session) -> tuple[int, int]:
             business_no=business_no,
             payment_type="INTERNAL" if row["internal"] else "EXTERNAL",
             payment_date=payment_date,
-            account_id=accounts_by_name[row["source"]].id,
-            transfer_in_account_id=accounts_by_name[row["target"]].id if row["internal"] else None,
+            account_id=accounts_by_name[canonical_account_name(row["source"])].id,
+            transfer_in_account_id=accounts_by_name[canonical_account_name(row["target"])].id if row["internal"] else None,
             amount=Decimal(str(row["amount"])),
             purpose=row["purpose"],
             note="来源：2026-08-01 用户截图导入",
@@ -129,7 +159,7 @@ def seed_screenshot_transfers(db: Session) -> tuple[int, int]:
             operator=IMPORT_OPERATOR,
             action="IMPORT",
             content="导入历史转账",
-            note=f'{row["source"]} → {row["target"]}',
+            note=f'{canonical_account_name(row["source"])} → {canonical_account_name(row["target"])}',
             created_at=IMPORT_TIME,
         ))
         payment.logs.append(OperationLog(
