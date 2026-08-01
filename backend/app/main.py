@@ -31,7 +31,7 @@ from .schemas import (
     ReturnAction,
     WorkflowAction,
 )
-from .seed import seed_screenshot_transfers
+from .seed import seed_screenshot_transfers, sync_users
 from .workflow import previous_status
 
 settings = get_settings()
@@ -50,10 +50,7 @@ def startup() -> None:
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
-        for name in ("FEIZHANG", "陈洁", "李明"):
-            if not db.scalar(select(User).where(User.name == name)):
-                db.add(User(name=name))
-        db.commit()
+        sync_users(db)
         if settings.seed_screenshot_data:
             seed_screenshot_transfers(db)
 
@@ -259,11 +256,17 @@ def confirm_authorization(payment_id: int, payload: WorkflowAction, db: Session 
     if payment.status != "WAITING_AUTHORIZATION":
         raise HTTPException(409, "当前状态不能确认授权")
     occurred = payload.occurred_on or date.today()
-    payment.status = "WAITING_PDF"
     payment.authorization_time = datetime.combine(occurred, datetime.now().time().replace(microsecond=0))
     payment.authorizer = payload.operator
-    payment.current_handler = payment.created_by
-    audit(payment, payload.operator, "CONFIRM_AUTHORIZATION", "确认授权", payload.note)
+    if payment.payment_type == "INTERNAL":
+        payment.status = "COMPLETED"
+        payment.current_handler = "—"
+        payment.completed_at = datetime.now()
+        audit(payment, payload.operator, "CONFIRM_AUTHORIZATION", "确认授权并完成内部转账", payload.note)
+    else:
+        payment.status = "WAITING_PDF"
+        payment.current_handler = payment.created_by
+        audit(payment, payload.operator, "CONFIRM_AUTHORIZATION", "确认授权", payload.note)
     db.commit()
     return payment_or_404(db, payment_id)
 
@@ -285,6 +288,8 @@ async def upload_receipt(
     payment_id: int, operator: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db),
 ):
     payment = payment_or_404(db, payment_id)
+    if payment.payment_type == "INTERNAL":
+        raise HTTPException(409, "内部转账无需上传 PDF 回单")
     if payment.status not in ("WAITING_PDF", "COMPLETED"):
         raise HTTPException(409, "仅等待上传 PDF 或已完成记录可以上传回单")
     if file.content_type != "application/pdf" or not file.filename or not file.filename.lower().endswith(".pdf"):
@@ -334,6 +339,8 @@ def delete_receipt(payment_id: int, receipt_id: int, operator: str = Query(...),
 @app.post("/api/payments/{payment_id}/complete", response_model=PaymentOut)
 def complete_payment(payment_id: int, payload: CompleteAction, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
+    if payment.payment_type == "INTERNAL":
+        raise HTTPException(409, "内部转账在授权确认后自动完成")
     if payment.status != "WAITING_PDF":
         raise HTTPException(409, "当前状态不能完成付款")
     if not visible_receipts(payment):
@@ -351,8 +358,8 @@ def cancel_completion(payment_id: int, payload: ReturnAction, db: Session = Depe
     payment = payment_or_404(db, payment_id)
     if payment.status != "COMPLETED":
         raise HTTPException(409, "该记录尚未完成")
-    payment.status = "WAITING_PDF"
-    payment.current_handler = payment.created_by
+    payment.status = "WAITING_AUTHORIZATION" if payment.payment_type == "INTERNAL" else "WAITING_PDF"
+    payment.current_handler = payment.account.authorization_keeper if payment.payment_type == "INTERNAL" else payment.created_by
     payment.completed_at = None
     audit(payment, payload.operator, "CANCEL_COMPLETION", "取消完成状态", payload.reason)
     db.commit()

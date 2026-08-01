@@ -104,7 +104,7 @@ type Payment = {
   logs: OperationLog[];
 };
 
-const users = ["FEIZHANG", "陈洁", "李明"];
+const users = ["FEIZHANG", "大博", "朱姐"];
 
 const importedAccountNames = Array.from(new Set([
   ...screenshotTransfers.map((item) => item.source),
@@ -124,29 +124,38 @@ const initialAccounts: Account[] = importedAccountNames.map((name, index) => ({
 
 const importedAccountId = new Map(initialAccounts.map((account) => [account.name, account.id]));
 
-const initialPayments: Payment[] = screenshotTransfers.map((item, index) => ({
-  id: index + 1,
-  businessNo: `PAY-${item.date.replaceAll("-", "")}-${String(index + 1).padStart(4, "0")}`,
-  type: item.internal ? "INTERNAL" : "EXTERNAL",
-  paymentDate: item.date,
-  accountId: importedAccountId.get(item.source)!,
-  transferInAccountId: item.internal ? importedAccountId.get(item.target) : undefined,
-  amount: item.amount,
-  purpose: item.purpose,
-  note: "来源：2026-08-01 用户截图导入",
-  createdBy: "FEIZHANG",
-  payeeName: item.internal ? undefined : item.target,
-  payeeBank: item.internal ? undefined : "待补充",
-  payeeAccount: item.internal ? undefined : "待补充",
-  status: "WAITING_PDF",
-  currentHandler: "FEIZHANG",
-  createdAt: "2026-08-01 15:31",
-  updatedAt: "2026-08-01 15:31",
-  actualTransferDate: item.date,
-  transferrer: "FEIZHANG",
-  receipts: [],
-  logs: [{ action: "导入历史转账", operator: "FEIZHANG", at: "2026-08-01 15:31", note: `${item.source} → ${item.target}` }],
-})).sort((left, right) => right.paymentDate.localeCompare(left.paymentDate) || right.id - left.id);
+const initialPayments: Payment[] = screenshotTransfers.map((item, index) => {
+  const completed = item.date < "2026-08-01";
+  return {
+    id: index + 1,
+    businessNo: `PAY-${item.date.replaceAll("-", "")}-${String(index + 1).padStart(4, "0")}`,
+    type: item.internal ? "INTERNAL" : "EXTERNAL",
+    paymentDate: item.date,
+    accountId: importedAccountId.get(item.source)!,
+    transferInAccountId: item.internal ? importedAccountId.get(item.target) : undefined,
+    amount: item.amount,
+    purpose: item.purpose,
+    note: "来源：2026-08-01 用户截图导入",
+    createdBy: "FEIZHANG",
+    payeeName: item.internal ? undefined : item.target,
+    payeeBank: item.internal ? undefined : "待补充",
+    payeeAccount: item.internal ? undefined : "待补充",
+    status: completed ? "COMPLETED" : "WAITING_AUTHORIZATION",
+    currentHandler: completed ? "—" : "FEIZHANG",
+    createdAt: "2026-08-01 15:31",
+    updatedAt: "2026-08-01 15:31",
+    actualTransferDate: item.date,
+    transferrer: "FEIZHANG",
+    authorizationTime: completed ? `${item.date} 18:00` : undefined,
+    authorizer: completed ? "FEIZHANG" : undefined,
+    completedAt: completed ? `${item.date} 18:00` : undefined,
+    receipts: [],
+    logs: [
+      { action: "导入历史转账", operator: "FEIZHANG", at: "2026-08-01 15:31", note: `${item.source} → ${item.target}` },
+      ...(completed ? [{ action: "历史记录设置为完成", operator: "FEIZHANG", at: "2026-08-01 15:31", note: "2026-08-01 以前记录批量完成" }] : []),
+    ],
+  } satisfies Payment;
+}).sort((left, right) => right.paymentDate.localeCompare(left.paymentDate) || right.id - left.id);
 
 const statusMeta: Record<PaymentStatus, { label: string; short: string; description: string }> = {
   WAITING_TRANSFER: { label: "等待转账", short: "待转账", description: "等待转账人员处理" },
@@ -255,15 +264,17 @@ export default function Home() {
       updatePayment(selected.id, (item) => ({ ...item, status: "WAITING_AUTHORIZATION", currentHandler: accountMap.get(item.accountId)?.authKeeper ?? "待分配", actualTransferDate: date, transferrer: operator, updatedAt: timestamp, logs: [...item.logs, { action: "确认转账", operator, at: timestamp, note }] }));
       notify("已确认转账，进入等待授权");
     } else if (action === "authorize") {
-      updatePayment(selected.id, (item) => ({ ...item, status: "WAITING_PDF", currentHandler: item.createdBy, authorizationTime: `${date} ${new Date().toTimeString().slice(0, 5)}`, authorizer: operator, updatedAt: timestamp, logs: [...item.logs, { action: "确认授权", operator, at: timestamp, note }] }));
-      notify("授权已确认，等待上传回单");
+      updatePayment(selected.id, (item) => item.type === "INTERNAL"
+        ? { ...item, status: "COMPLETED", currentHandler: "—", authorizationTime: `${date} ${new Date().toTimeString().slice(0, 5)}`, authorizer: operator, completedAt: timestamp, updatedAt: timestamp, logs: [...item.logs, { action: "确认授权并完成内部转账", operator, at: timestamp, note }] }
+        : { ...item, status: "WAITING_PDF", currentHandler: item.createdBy, authorizationTime: `${date} ${new Date().toTimeString().slice(0, 5)}`, authorizer: operator, updatedAt: timestamp, logs: [...item.logs, { action: "确认授权", operator, at: timestamp, note }] });
+      notify(selected.type === "INTERNAL" ? "授权已确认，内部转账已完成" : "授权已确认，等待上传回单");
     } else if (action === "return") {
-      const previous: Record<PaymentStatus, PaymentStatus> = { WAITING_TRANSFER: "WAITING_TRANSFER", WAITING_AUTHORIZATION: "WAITING_TRANSFER", WAITING_PDF: "WAITING_AUTHORIZATION", COMPLETED: "WAITING_PDF" };
+      const previous: Record<PaymentStatus, PaymentStatus> = { WAITING_TRANSFER: "WAITING_TRANSFER", WAITING_AUTHORIZATION: "WAITING_TRANSFER", WAITING_PDF: "WAITING_AUTHORIZATION", COMPLETED: selected.type === "INTERNAL" ? "WAITING_AUTHORIZATION" : "WAITING_PDF" };
       const next = previous[selected.status];
       updatePayment(selected.id, (item) => ({ ...item, status: next, currentHandler: next === "WAITING_TRANSFER" ? accountMap.get(item.accountId)?.transferKeeper ?? "待分配" : accountMap.get(item.accountId)?.authKeeper ?? "待分配", updatedAt: timestamp, logs: [...item.logs, { action: "退回上一阶段", operator, at: timestamp, note }] }));
       notify("记录已退回上一阶段");
     } else if (action === "uncomplete") {
-      updatePayment(selected.id, (item) => ({ ...item, status: "WAITING_PDF", currentHandler: item.createdBy, completedAt: undefined, updatedAt: timestamp, logs: [...item.logs, { action: "取消完成状态", operator, at: timestamp, note }] }));
+      updatePayment(selected.id, (item) => ({ ...item, status: item.type === "INTERNAL" ? "WAITING_AUTHORIZATION" : "WAITING_PDF", currentHandler: item.type === "INTERNAL" ? accountMap.get(item.accountId)?.authKeeper ?? "待分配" : item.createdBy, completedAt: undefined, updatedAt: timestamp, logs: [...item.logs, { action: "取消完成状态", operator, at: timestamp, note }] }));
       notify("已取消完成，可继续更正资料");
     }
     setAction(null);
@@ -536,7 +547,8 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, onNavigate
 
 function PaymentDetail({ payment, accounts, onClose, onEdit, onAction, onDeleteReceipt }: { payment: Payment; accounts: Account[]; onClose: () => void; onEdit: () => void; onAction: (action: ActionType) => void; onDeleteReceipt: (id: number) => void }) {
   const accountMap = new Map(accounts.map((account) => [account.id, account]));
-  const stepIndex = statusOrder.indexOf(payment.status);
+  const progressStatuses: PaymentStatus[] = payment.type === "INTERNAL" ? ["WAITING_TRANSFER", "WAITING_AUTHORIZATION", "COMPLETED"] : statusOrder;
+  const stepIndex = Math.max(0, progressStatuses.indexOf(payment.status));
   const recipient = payment.type === "EXTERNAL" ? payment.payeeName : accountMap.get(payment.transferInAccountId ?? 0)?.name;
   return <>
     <div className="panel-header">
@@ -545,9 +557,9 @@ function PaymentDetail({ payment, accounts, onClose, onEdit, onAction, onDeleteR
     </div>
     <div className="panel-scroll">
       <section className="progress-section">
-        <div className="section-label"><span>处理进度</span><em>{stepIndex + 1} / 4</em></div>
+        <div className="section-label"><span>处理进度</span><em>{stepIndex + 1} / {progressStatuses.length}</em></div>
         <div className="stepper">
-          {statusOrder.map((status, index) => <div key={status} className={`${index < stepIndex || payment.status === "COMPLETED" ? "done" : ""} ${index === stepIndex && payment.status !== "COMPLETED" ? "current" : ""}`}><span>{index < stepIndex || payment.status === "COMPLETED" ? <Check size={13} /> : index + 1}</span><em>{statusMeta[status].short}</em></div>)}
+          {progressStatuses.map((status, index) => <div key={status} className={`${index < stepIndex || payment.status === "COMPLETED" ? "done" : ""} ${index === stepIndex && payment.status !== "COMPLETED" ? "current" : ""}`}><span>{index < stepIndex || payment.status === "COMPLETED" ? <Check size={13} /> : index + 1}</span><em>{statusMeta[status].short}</em></div>)}
         </div>
         {payment.status !== "COMPLETED" && <div className="current-task"><Clock3 size={17} /><span><b>{statusMeta[payment.status].description}</b><em>当前处理人：{payment.currentHandler}</em></span></div>}
       </section>
@@ -564,10 +576,13 @@ function PaymentDetail({ payment, accounts, onClose, onEdit, onAction, onDeleteR
         </dl>
       </section>
 
-      <section className="detail-section">
+      {payment.type === "INTERNAL" ? <section className="detail-section">
+        <div className="section-title"><h3>银行回单</h3><span className="file-count">无需上传</span></div>
+        <div className="empty-file"><ShieldCheck size={21} /><span><b>内部转账无需 PDF 回单</b><em>授权确认后系统将直接完成本笔转账</em></span></div>
+      </section> : <section className="detail-section">
         <div className="section-title"><h3>银行回单</h3><span className="file-count">{payment.receipts.length} 个文件</span></div>
-        {payment.receipts.length > 0 ? <div className="file-list">{payment.receipts.map((file) => <div key={file.id} className="file-item"><span className="pdf-icon">PDF</span><span><b>{file.filename}</b><em>{file.size} · {file.uploadedBy} 上传于 {file.uploadedAt}</em></span>{file.url && <a href={file.url} target="_blank" rel="noreferrer" aria-label="预览"><Eye size={16} /></a>}<button aria-label="下载"><Download size={16} /></button><button aria-label="删除" onClick={() => onDeleteReceipt(file.id)}><Trash2 size={16} /></button></div>)}</div> : <div className="empty-file"><Paperclip size={21} /><span><b>尚未上传银行回单</b><em>{payment.status === "WAITING_PDF" ? "请上传 PDF 并确认凭证完整" : "进入回单阶段后可上传文件"}</em></span></div>}
-      </section>
+        {payment.receipts.length > 0 ? <div className="file-list">{payment.receipts.map((file) => <div key={file.id} className="file-item"><span className="pdf-icon">PDF</span><span><b>{file.filename}</b><em>{file.size} · {file.uploadedBy} 上传于 {file.uploadedAt}</em></span>{file.url && <a href={file.url} target="_blank" rel="noreferrer" aria-label="预览"><Eye size={16} /></a>}<button aria-label="下载"><Download size={16} /></button><button aria-label="删除" onClick={() => onDeleteReceipt(file.id)}><Trash2 size={16} /></button></div>)}</div> : <div className="empty-file"><Paperclip size={21} /><span><b>{payment.status === "COMPLETED" ? "历史记录未附 PDF" : "尚未上传银行回单"}</b><em>{payment.status === "WAITING_PDF" ? "请上传 PDF 并确认凭证完整" : payment.status === "COMPLETED" ? "该记录已按批量规则设置为完成" : "进入回单阶段后可上传文件"}</em></span></div>}
+      </section>}
 
       <section className="detail-section log-section">
         <div className="section-title"><h3>操作记录</h3><span className="file-count">{payment.logs.length} 条</span></div>
@@ -576,8 +591,8 @@ function PaymentDetail({ payment, accounts, onClose, onEdit, onAction, onDeleteR
     </div>
     <div className="panel-actions">
       {payment.status === "WAITING_TRANSFER" && <button className="button primary grow" onClick={() => onAction("transfer")}><ArrowUpRight size={18} />确认转账</button>}
-      {payment.status === "WAITING_AUTHORIZATION" && <button className="button primary grow" onClick={() => onAction("authorize")}><ShieldCheck size={18} />确认授权</button>}
-      {payment.status === "WAITING_PDF" && <button className="button primary grow" onClick={() => onAction("upload")}><Upload size={18} />上传 PDF 并完成</button>}
+      {payment.status === "WAITING_AUTHORIZATION" && <button className="button primary grow" onClick={() => onAction("authorize")}><ShieldCheck size={18} />{payment.type === "INTERNAL" ? "确认授权并完成" : "确认授权"}</button>}
+      {payment.type === "EXTERNAL" && payment.status === "WAITING_PDF" && <button className="button primary grow" onClick={() => onAction("upload")}><Upload size={18} />上传 PDF 并完成</button>}
       {payment.status === "COMPLETED" ? <button className="button secondary grow" onClick={() => onAction("uncomplete")}><RotateCcw size={17} />取消完成</button> : payment.status !== "WAITING_TRANSFER" && <button className="button secondary" onClick={() => onAction("return")}><ArrowLeft size={17} />退回</button>}
     </div>
   </>;
@@ -659,10 +674,10 @@ function AccountForm({ account, mode, onSubmit, onClose }: { account?: Account; 
 function ActionDialog({ action, payment, currentUser, onClose, onSubmit, fileRef }: { action: Exclude<ActionType, null>; payment: Payment; currentUser: string; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; fileRef: React.RefObject<HTMLInputElement | null> }) {
   const config = {
     transfer: { icon: ArrowUpRight, title: "确认已完成转账", description: "记录实际转账信息后，付款将进入等待授权。", submit: "确认转账", danger: false },
-    authorize: { icon: ShieldCheck, title: "确认银行授权", description: "确认授权完成后，付款将进入等待上传 PDF。", submit: "确认授权", danger: false },
+    authorize: { icon: ShieldCheck, title: "确认银行授权", description: payment.type === "INTERNAL" ? "内部转账确认授权后将直接完成，无需上传 PDF 回单。" : "确认授权完成后，付款将进入等待上传 PDF。", submit: payment.type === "INTERNAL" ? "确认授权并完成" : "确认授权", danger: false },
     upload: { icon: Upload, title: "上传银行 PDF 回单", description: "至少上传一份 PDF，确认凭证完整后完成付款。", submit: "上传并完成", danger: false },
     return: { icon: ArrowLeft, title: "退回上一处理阶段", description: "请说明退回原因，操作会被记录在付款日志中。", submit: "确认退回", danger: true },
-    uncomplete: { icon: RotateCcw, title: "取消完成状态", description: "记录将回到等待上传 PDF，可继续更正相关资料。", submit: "取消完成", danger: true },
+    uncomplete: { icon: RotateCcw, title: "取消完成状态", description: payment.type === "INTERNAL" ? "内部转账将回到等待授权，可继续更正相关资料。" : "记录将回到等待上传 PDF，可继续更正相关资料。", submit: "取消完成", danger: true },
   }[action];
   const Icon = config.icon;
   return <div className="dialog-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>

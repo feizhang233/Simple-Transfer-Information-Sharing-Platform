@@ -6,11 +6,38 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import BankAccount, OperationLog, Payment
+from .models import BankAccount, OperationLog, Payment, User
 
 IMPORT_OPERATOR = "FEIZHANG"
 IMPORT_TIME = datetime(2026, 8, 1, 15, 31)
 DATA_FILE = Path(__file__).with_name("screenshot_transfers.json")
+STATUS_RULE_ACTION = "IMPORT_STATUS_RULE_V2"
+ACTIVE_USERS = ("FEIZHANG", "大博", "朱姐")
+
+
+def sync_users(db: Session) -> None:
+    """将简单用户身份收敛为 FEIZHANG、大博和朱姐。"""
+    for old_name, new_name in (("陈洁", "大博"), ("李明", "朱姐")):
+        old_user = db.scalar(select(User).where(User.name == old_name))
+        new_user = db.scalar(select(User).where(User.name == new_name))
+        if old_user and not new_user:
+            old_user.name = new_name
+            old_user.active = True
+        elif old_user:
+            old_user.active = False
+    db.flush()
+
+    for name in ACTIVE_USERS:
+        user = db.scalar(select(User).where(User.name == name))
+        if not user:
+            db.add(User(name=name, active=True))
+        else:
+            user.active = True
+    db.flush()
+
+    for user in db.scalars(select(User)):
+        user.active = user.name in ACTIVE_USERS
+    db.commit()
 
 
 def load_screenshot_transfers() -> list[dict]:
@@ -51,7 +78,29 @@ def seed_screenshot_transfers(db: Session) -> tuple[int, int]:
     for index, row in enumerate(rows, 1):
         payment_date = date.fromisoformat(row["date"])
         business_no = f"PAY-{payment_date:%Y%m%d}-{index:04d}"
-        if db.scalar(select(Payment.id).where(Payment.business_no == business_no)):
+        completed = payment_date < date(2026, 8, 1)
+        desired_status = "COMPLETED" if completed else "WAITING_AUTHORIZATION"
+        desired_handler = "—" if completed else IMPORT_OPERATOR
+        completed_at = datetime.combine(payment_date, datetime.min.time().replace(hour=18)) if completed else None
+        existing = db.scalar(select(Payment).where(Payment.business_no == business_no))
+        if existing:
+            already_migrated = db.scalar(select(OperationLog.id).where(
+                OperationLog.payment_id == existing.id,
+                OperationLog.action == STATUS_RULE_ACTION,
+            ))
+            if not already_migrated:
+                existing.status = desired_status
+                existing.current_handler = desired_handler
+                existing.authorization_time = completed_at
+                existing.authorizer = IMPORT_OPERATOR if completed else None
+                existing.completed_at = completed_at
+                existing.logs.append(OperationLog(
+                    operator=IMPORT_OPERATOR,
+                    action=STATUS_RULE_ACTION,
+                    content="更新内部转账与历史完成规则",
+                    note="8 月 1 日记录保留待授权，其余截图导入记录设置为完成",
+                    created_at=datetime.now(),
+                ))
             continue
         payment = Payment(
             business_no=business_no,
@@ -66,10 +115,13 @@ def seed_screenshot_transfers(db: Session) -> tuple[int, int]:
             payee_name=None if row["internal"] else row["target"],
             payee_bank=None if row["internal"] else "待补充",
             payee_account=None if row["internal"] else "待补充",
-            status="WAITING_PDF",
-            current_handler=IMPORT_OPERATOR,
+            status=desired_status,
+            current_handler=desired_handler,
             actual_transfer_date=payment_date,
             transferrer=IMPORT_OPERATOR,
+            authorization_time=completed_at,
+            authorizer=IMPORT_OPERATOR if completed else None,
+            completed_at=completed_at,
             created_at=IMPORT_TIME,
             updated_at=IMPORT_TIME,
         )
@@ -78,6 +130,13 @@ def seed_screenshot_transfers(db: Session) -> tuple[int, int]:
             action="IMPORT",
             content="导入历史转账",
             note=f'{row["source"]} → {row["target"]}',
+            created_at=IMPORT_TIME,
+        ))
+        payment.logs.append(OperationLog(
+            operator=IMPORT_OPERATOR,
+            action=STATUS_RULE_ACTION,
+            content="应用内部转账与历史完成规则",
+            note="8 月 1 日记录保留待授权，其余截图导入记录设置为完成",
             created_at=IMPORT_TIME,
         ))
         db.add(payment)
