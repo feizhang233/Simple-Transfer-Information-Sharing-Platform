@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     upload_dir: Path = Path("uploads")
     cors_origins: str = "http://localhost:3000"
     max_pdf_size_mb: int = 20
+    seed_screenshot_data: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

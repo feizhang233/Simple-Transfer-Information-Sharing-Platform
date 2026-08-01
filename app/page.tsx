@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { FormEvent, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
+import screenshotTransfers from "../backend/app/screenshot_transfers.json";
 
 type Page = "dashboard" | "payments" | "accounts";
 type PaymentType = "EXTERNAL" | "INTERNAL";
@@ -103,72 +104,49 @@ type Payment = {
   logs: OperationLog[];
 };
 
-const users = ["陈洁", "李明", "王珊"];
+const users = ["FEIZHANG", "陈洁", "李明"];
 
-const initialAccounts: Account[] = [
-  { id: 1, name: "运营主账户", bank: "招商银行 · 深圳科技园支行", accountNo: "7559 0218 6734 001", transferKeeper: "陈洁", authKeeper: "李明", note: "日常经营付款", active: true },
-  { id: 2, name: "供应商付款账户", bank: "中国银行 · 深圳南山支行", accountNo: "7485 0301 9834", transferKeeper: "王珊", authKeeper: "陈洁", note: "供应商结算专用", active: true },
-  { id: 3, name: "税费专用账户", bank: "建设银行 · 深圳高新园支行", accountNo: "4420 1500 0911 845", transferKeeper: "李明", authKeeper: "王珊", note: "税费及社保", active: true },
-  { id: 4, name: "备用金账户", bank: "工商银行 · 深圳软件园支行", accountNo: "4000 0201 0008 142", transferKeeper: "陈洁", authKeeper: "王珊", note: "小额备用金", active: true },
-  { id: 5, name: "薪资代发账户", bank: "平安银行 · 深圳中心区支行", accountNo: "1101 4502 6741", transferKeeper: "李明", authKeeper: "陈洁", note: "月度薪资代发", active: true },
-  { id: 6, name: "历史结算账户", bank: "交通银行 · 深圳滨海支行", accountNo: "6216 0090 8012", transferKeeper: "王珊", authKeeper: "李明", note: "仅供历史记录查询", active: false },
-];
+const importedAccountNames = Array.from(new Set([
+  ...screenshotTransfers.map((item) => item.source),
+  ...screenshotTransfers.filter((item) => item.internal).map((item) => item.target),
+]));
 
-const initialPayments: Payment[] = [
-  {
-    id: 87, businessNo: "PAY-20260801-0087", type: "EXTERNAL", paymentDate: "2026-08-04", accountId: 1, amount: 286450,
-    purpose: "七月云服务及服务器托管费", note: "请在 8 月 4 日前完成", createdBy: "陈洁", payeeName: "深云数据科技有限公司", payeeBank: "招商银行深圳分行", payeeAccount: "7559 0182 6711 026",
-    status: "WAITING_TRANSFER", currentHandler: "王珊", createdAt: "2026-08-01 09:18", updatedAt: "2026-08-01 09:18", receipts: [],
-    logs: [{ action: "创建并提交付款", operator: "陈洁", at: "2026-08-01 09:18", note: "资料已核对" }],
-  },
-  {
-    id: 86, businessNo: "PAY-20260731-0086", type: "INTERNAL", paymentDate: "2026-08-02", accountId: 1, transferInAccountId: 5, amount: 1200000,
-    purpose: "八月薪资备付金划转", note: "", createdBy: "李明", status: "WAITING_AUTHORIZATION", currentHandler: "陈洁", createdAt: "2026-07-31 16:42", updatedAt: "2026-08-01 10:26", actualTransferDate: "2026-08-01", transferrer: "王珊", receipts: [],
-    logs: [
-      { action: "创建并提交付款", operator: "李明", at: "2026-07-31 16:42" },
-      { action: "确认转账", operator: "王珊", at: "2026-08-01 10:26", note: "已提交银行等待授权" },
-    ],
-  },
-  {
-    id: 85, businessNo: "PAY-20260731-0085", type: "EXTERNAL", paymentDate: "2026-08-01", accountId: 2, amount: 78450,
-    purpose: "办公设备采购尾款", note: "合同 PO-240718", createdBy: "王珊", payeeName: "简蓝办公设备有限公司", payeeBank: "中国银行深圳湾支行", payeeAccount: "7421 1900 3521",
-    status: "WAITING_PDF", currentHandler: "李明", createdAt: "2026-07-31 14:08", updatedAt: "2026-08-01 11:12", actualTransferDate: "2026-08-01", transferrer: "王珊", authorizationTime: "2026-08-01 11:12", authorizer: "陈洁", receipts: [],
-    logs: [
-      { action: "创建并提交付款", operator: "王珊", at: "2026-07-31 14:08" },
-      { action: "确认转账", operator: "王珊", at: "2026-08-01 10:44" },
-      { action: "确认授权", operator: "陈洁", at: "2026-08-01 11:12", note: "银行显示交易成功" },
-    ],
-  },
-  {
-    id: 84, businessNo: "PAY-20260730-0084", type: "EXTERNAL", paymentDate: "2026-07-31", accountId: 3, amount: 352000,
-    purpose: "七月增值税及附加税", note: "", createdBy: "李明", payeeName: "国家税务总局深圳市税务局", payeeBank: "国库经收", payeeAccount: "4403 0000 0001",
-    status: "COMPLETED", currentHandler: "—", createdAt: "2026-07-30 15:35", updatedAt: "2026-07-31 16:20", actualTransferDate: "2026-07-31", transferrer: "李明", authorizationTime: "2026-07-31 10:18", authorizer: "王珊", completedAt: "2026-07-31 16:20",
-    receipts: [{ id: 1, filename: "PAY-0084_电子缴税付款凭证.pdf", uploadedAt: "2026-07-31 16:20", uploadedBy: "陈洁", size: "428 KB" }],
-    logs: [
-      { action: "创建并提交付款", operator: "李明", at: "2026-07-30 15:35" },
-      { action: "确认转账", operator: "李明", at: "2026-07-31 09:42" },
-      { action: "确认授权", operator: "王珊", at: "2026-07-31 10:18" },
-      { action: "上传 PDF 并完成", operator: "陈洁", at: "2026-07-31 16:20" },
-    ],
-  },
-  {
-    id: 83, businessNo: "PAY-20260730-0083", type: "INTERNAL", paymentDate: "2026-07-31", accountId: 1, transferInAccountId: 4, amount: 500000,
-    purpose: "三季度备用金补充", note: "", createdBy: "陈洁", status: "COMPLETED", currentHandler: "—", createdAt: "2026-07-30 11:20", updatedAt: "2026-07-31 14:06", actualTransferDate: "2026-07-31", transferrer: "王珊", authorizationTime: "2026-07-31 11:25", authorizer: "李明", completedAt: "2026-07-31 14:06",
-    receipts: [{ id: 2, filename: "PAY-0083_内部转账回单.pdf", uploadedAt: "2026-07-31 14:06", uploadedBy: "陈洁", size: "216 KB" }],
-    logs: [
-      { action: "创建并提交付款", operator: "陈洁", at: "2026-07-30 11:20" },
-      { action: "确认转账", operator: "王珊", at: "2026-07-31 09:48" },
-      { action: "确认授权", operator: "李明", at: "2026-07-31 11:25" },
-      { action: "上传 PDF 并完成", operator: "陈洁", at: "2026-07-31 14:06" },
-    ],
-  },
-  {
-    id: 82, businessNo: "PAY-20260729-0082", type: "EXTERNAL", paymentDate: "2026-08-05", accountId: 2, amount: 96800,
-    purpose: "市场活动场地预付款", note: "到期日 8 月 5 日", createdBy: "王珊", payeeName: "深圳湾会展服务有限公司", payeeBank: "工商银行深圳南山支行", payeeAccount: "4000 6202 1091",
-    status: "WAITING_TRANSFER", currentHandler: "王珊", createdAt: "2026-07-29 17:08", updatedAt: "2026-07-29 17:08", receipts: [],
-    logs: [{ action: "创建并提交付款", operator: "王珊", at: "2026-07-29 17:08" }],
-  },
-];
+const initialAccounts: Account[] = importedAccountNames.map((name, index) => ({
+  id: index + 1,
+  name,
+  bank: "历史导入 · 待补充银行信息",
+  accountNo: `IMPORTED-${String(index + 1).padStart(4, "0")}`,
+  transferKeeper: "FEIZHANG",
+  authKeeper: "FEIZHANG",
+  note: "根据 2026-08-01 截图导入，待补充真实银行信息",
+  active: true,
+}));
+
+const importedAccountId = new Map(initialAccounts.map((account) => [account.name, account.id]));
+
+const initialPayments: Payment[] = screenshotTransfers.map((item, index) => ({
+  id: index + 1,
+  businessNo: `PAY-${item.date.replaceAll("-", "")}-${String(index + 1).padStart(4, "0")}`,
+  type: item.internal ? "INTERNAL" : "EXTERNAL",
+  paymentDate: item.date,
+  accountId: importedAccountId.get(item.source)!,
+  transferInAccountId: item.internal ? importedAccountId.get(item.target) : undefined,
+  amount: item.amount,
+  purpose: item.purpose,
+  note: "来源：2026-08-01 用户截图导入",
+  createdBy: "FEIZHANG",
+  payeeName: item.internal ? undefined : item.target,
+  payeeBank: item.internal ? undefined : "待补充",
+  payeeAccount: item.internal ? undefined : "待补充",
+  status: "WAITING_PDF",
+  currentHandler: "FEIZHANG",
+  createdAt: "2026-08-01 15:31",
+  updatedAt: "2026-08-01 15:31",
+  actualTransferDate: item.date,
+  transferrer: "FEIZHANG",
+  receipts: [],
+  logs: [{ action: "导入历史转账", operator: "FEIZHANG", at: "2026-08-01 15:31", note: `${item.source} → ${item.target}` }],
+})).sort((left, right) => right.paymentDate.localeCompare(left.paymentDate) || right.id - left.id);
 
 const statusMeta: Record<PaymentStatus, { label: string; short: string; description: string }> = {
   WAITING_TRANSFER: { label: "等待转账", short: "待转账", description: "等待转账人员处理" },
@@ -428,7 +406,7 @@ export default function Home() {
         </header>
 
         {page === "dashboard" && (
-          <Dashboard payments={payments} accounts={accounts} counts={counts} totals={totals} onNavigate={navigate} onSelect={(id) => { setSelectedId(id); navigate("payments"); }} onCreate={() => { setDrawerMode("new-payment"); setPage("payments"); }} />
+          <Dashboard currentUser={currentUser} payments={payments} accounts={accounts} counts={counts} totals={totals} onNavigate={navigate} onSelect={(id) => { setSelectedId(id); navigate("payments"); }} onCreate={() => { setDrawerMode("new-payment"); setPage("payments"); }} />
         )}
 
         {page === "payments" && (
@@ -497,13 +475,13 @@ export default function Home() {
   );
 }
 
-function Dashboard({ payments, accounts, counts, totals, onNavigate, onSelect, onCreate }: { payments: Payment[]; accounts: Account[]; counts: Record<PaymentStatus, number>; totals: Record<PaymentStatus, number>; onNavigate: (page: Page, status?: PaymentStatus | "ALL") => void; onSelect: (id: number) => void; onCreate: () => void }) {
+function Dashboard({ currentUser, payments, accounts, counts, totals, onNavigate, onSelect, onCreate }: { currentUser: string; payments: Payment[]; accounts: Account[]; counts: Record<PaymentStatus, number>; totals: Record<PaymentStatus, number>; onNavigate: (page: Page, status?: PaymentStatus | "ALL") => void; onSelect: (id: number) => void; onCreate: () => void }) {
   const accountMap = new Map(accounts.map((account) => [account.id, account]));
   const openCount = counts.WAITING_TRANSFER + counts.WAITING_AUTHORIZATION + counts.WAITING_PDF;
   const openAmount = totals.WAITING_TRANSFER + totals.WAITING_AUTHORIZATION + totals.WAITING_PDF;
   return <section className="page dashboard-page">
     <div className="dashboard-hero">
-      <div><span className="eyebrow">SATURDAY · 01 AUGUST</span><h1>早上好，陈洁</h1><p>目前有 <b>{openCount} 笔</b>付款正在处理中，待处理金额共 <b>{money.format(openAmount)}</b>。</p></div>
+      <div><span className="eyebrow">SATURDAY · 01 AUGUST</span><h1>你好，{currentUser}</h1><p>目前有 <b>{openCount} 笔</b>付款正在处理中，待处理金额共 <b>{money.format(openAmount)}</b>。</p></div>
       <button className="button primary" onClick={onCreate}><Plus size={18} />新增付款</button>
     </div>
 
@@ -637,7 +615,7 @@ function AccountsPage({ accounts, payments, onCreate, onEdit, onToggle, drawerMo
     <div className="account-summary">
       <div><span className="summary-icon green"><BadgeCheck size={20} /></span><span><b>{accounts.filter((account) => account.active).length}</b><em>正常启用</em></span></div>
       <div><span className="summary-icon violet"><Landmark size={20} /></span><span><b>{new Set(accounts.map((account) => account.bank.split(" · ")[0])).size}</b><em>合作银行</em></span></div>
-      <div><span className="summary-icon amber"><ShieldCheck size={20} /></span><span><b>3</b><em>U 盾保管人</em></span></div>
+      <div><span className="summary-icon amber"><ShieldCheck size={20} /></span><span><b>{new Set(accounts.flatMap((account) => [account.transferKeeper, account.authKeeper])).size}</b><em>U 盾保管人</em></span></div>
     </div>
     <div className={`accounts-workspace ${drawerMode === "new-account" || drawerMode === "edit-account" ? "form-open" : ""}`}>
       <div className="account-card-list">

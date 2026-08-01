@@ -17,7 +17,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from .config import get_settings
-from .database import Base, engine, get_db
+from .database import Base, SessionLocal, engine, get_db
 from .models import BankAccount, OperationLog, Payment, Receipt, User
 from .schemas import (
     AccountCreate,
@@ -31,6 +31,7 @@ from .schemas import (
     ReturnAction,
     WorkflowAction,
 )
+from .seed import seed_screenshot_transfers
 from .workflow import previous_status
 
 settings = get_settings()
@@ -48,11 +49,13 @@ app.add_middleware(
 def startup() -> None:
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(bind=engine)
-    with next(get_db()) as db:
-        for name in ("陈洁", "李明", "王珊"):
+    with SessionLocal() as db:
+        for name in ("FEIZHANG", "陈洁", "李明"):
             if not db.scalar(select(User).where(User.name == name)):
                 db.add(User(name=name))
         db.commit()
+        if settings.seed_screenshot_data:
+            seed_screenshot_transfers(db)
 
 
 @app.get("/api/health")

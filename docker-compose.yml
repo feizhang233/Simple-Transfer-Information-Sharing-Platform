@@ -25,7 +25,7 @@ services:
       CORS_ORIGINS: http://localhost:3000
       UPLOAD_DIR: /app/uploads
     ports:
-      - "8000:8000"
+      - "8001:8000"
     volumes:
       - payment_uploads:/app/uploads
     depends_on:
