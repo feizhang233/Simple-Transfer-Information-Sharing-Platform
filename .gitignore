@@ -33,6 +33,16 @@ yarn-error.log*
 !.env.example
 !backend/.env.example
 
+# credentials and private keys
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*service-account*.json
+*credentials*.json
+*secrets*.json
+
 # vercel
 .vercel
 
@@ -49,3 +59,32 @@ __pycache__/
 .pytest_cache/
 .venv/
 /backend/uploads/
+
+# local databases and database backups
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.dump
+*.dump.gz
+*.sql.gz
+*.bak
+/data/
+/mysql-data/
+/backups/
+/backend/data/
+/backend/backups/
+
+# private bookkeeping imports and generated business files
+/backend/app/screenshot_transfers.json
+/private-data/
+/backend/private-data/
+/uploads/
+/receipts/
+/exports/
+/backend/exports/
+payments_*.xlsx
+payments_*.xls
+payments_*.csv
+bank_receipt_*.pdf
