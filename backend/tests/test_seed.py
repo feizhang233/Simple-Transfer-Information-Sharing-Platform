@@ -27,18 +27,27 @@ class SeedTests(unittest.TestCase):
         self.engine = create_engine("sqlite+pysqlite:///:memory:")
         Base.metadata.create_all(self.engine)
 
+    def tearDown(self) -> None:
+        self.engine.dispose()
+
     def test_screenshot_seed_uses_canonical_accounts(self) -> None:
         with Session(self.engine) as db:
             seed_screenshot_transfers(db)
             seed_screenshot_transfers(db)
 
             names = set(db.scalars(select(BankAccount.name)))
+            accounts = list(db.scalars(select(BankAccount)))
             statuses = Counter(db.scalars(select(Payment.status)))
             total = db.scalar(select(func.sum(Payment.amount)))
 
-            self.assertEqual(len(names), 13)
+            self.assertEqual(len(names), 10)
             self.assertTrue({"佳驿工商", "佳驿农商", "佳驿邮政"}.issubset(names))
             self.assertFalse(any(name.startswith("中安佳驿") for name in names))
+            self.assertTrue({"卓识华硕", "康唯海纳"}.issubset(names))
+            self.assertFalse({"卓识华朔", "卓识华朔江苏", "北京康唯海纳科技有限公司"} & names)
+            self.assertFalse(any("历史导入" in account.bank_name for account in accounts))
+            self.assertEqual({account.transfer_keeper for account in accounts}, {"大博"})
+            self.assertEqual({account.authorization_keeper for account in accounts}, {"朱姐"})
             self.assertEqual(db.scalar(select(func.count(Payment.id))), 34)
             self.assertEqual(statuses, {"COMPLETED": 32, "WAITING_AUTHORIZATION": 2})
             self.assertEqual(total, Decimal("1558825.91"))

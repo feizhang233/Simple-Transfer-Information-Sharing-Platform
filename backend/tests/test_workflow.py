@@ -8,6 +8,7 @@ def test_forward_workflow_is_fixed():
 
 
 def test_return_workflow_moves_one_stage_back():
+    assert previous_status("WAITING_TRANSFER") == "DRAFT"
     assert previous_status("WAITING_AUTHORIZATION") == "WAITING_TRANSFER"
     assert previous_status("WAITING_PDF") == "WAITING_AUTHORIZATION"
     assert previous_status("COMPLETED") == "WAITING_PDF"

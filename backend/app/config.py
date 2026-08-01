@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
     max_pdf_size_mb: int = 20
     seed_screenshot_data: bool = True
+    initial_user_password: str = "ChangeMe123!"
+    session_ttl_hours: int = 12
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

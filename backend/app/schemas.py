@@ -5,7 +5,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PaymentType = Literal["EXTERNAL", "INTERNAL"]
-PaymentStatus = Literal["WAITING_TRANSFER", "WAITING_AUTHORIZATION", "WAITING_PDF", "COMPLETED"]
+PaymentStatus = Literal["DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "WAITING_PDF", "COMPLETED"]
+UserRole = Literal["DRAFTER", "ORDER_CREATOR", "REVIEWER"]
 
 
 class ORMModel(BaseModel):
@@ -61,11 +62,10 @@ class PaymentBase(BaseModel):
 
 
 class PaymentCreate(PaymentBase):
-    created_by: str = Field(min_length=1, max_length=40)
+    pass
 
 
 class PaymentUpdate(PaymentBase):
-    operator: str = Field(min_length=1, max_length=40)
     change_note: str | None = None
 
 
@@ -117,7 +117,6 @@ class PaymentOut(ORMModel):
 
 
 class WorkflowAction(BaseModel):
-    operator: str = Field(min_length=1, max_length=40)
     occurred_on: date | None = None
     note: str | None = None
 
@@ -127,7 +126,6 @@ class ReturnAction(WorkflowAction):
 
 
 class CompleteAction(BaseModel):
-    operator: str = Field(min_length=1, max_length=40)
     note: str | None = None
 
 
@@ -135,3 +133,35 @@ class DashboardBucket(BaseModel):
     status: PaymentStatus
     count: int
     amount: Decimal
+
+
+class UserOut(ORMModel):
+    id: int
+    username: str
+    name: str
+    role: UserRole
+    active: bool
+    must_change_password: bool
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=40, pattern=r"^[A-Za-z0-9_.-]+$")
+    password: str = Field(min_length=8, max_length=256)
+
+
+class SessionOut(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    user: UserOut
+
+
+class ProfileUpdate(BaseModel):
+    current_password: str = Field(min_length=8, max_length=256)
+    username: str | None = Field(default=None, min_length=3, max_length=40, pattern=r"^[A-Za-z0-9_.-]+$")
+    name: str | None = Field(default=None, min_length=1, max_length=40)
+    new_password: str | None = Field(default=None, min_length=8, max_length=256)
+
+
+class ProfileResult(BaseModel):
+    user: UserOut
+    access_token: str | None = None
