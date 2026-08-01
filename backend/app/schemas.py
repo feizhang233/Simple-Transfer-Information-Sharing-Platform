@@ -1,0 +1,137 @@
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+PaymentType = Literal["EXTERNAL", "INTERNAL"]
+PaymentStatus = Literal["WAITING_TRANSFER", "WAITING_AUTHORIZATION", "WAITING_PDF", "COMPLETED"]
+
+
+class ORMModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AccountBase(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    bank_name: str = Field(min_length=1, max_length=160)
+    account_no: str = Field(min_length=4, max_length=64)
+    transfer_keeper: str = Field(min_length=1, max_length=40)
+    authorization_keeper: str = Field(min_length=1, max_length=40)
+    note: str | None = None
+    active: bool = True
+
+
+class AccountCreate(AccountBase):
+    pass
+
+
+class AccountUpdate(AccountBase):
+    pass
+
+
+class AccountOut(AccountBase, ORMModel):
+    id: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class PaymentBase(BaseModel):
+    payment_type: PaymentType
+    payment_date: date
+    account_id: int
+    transfer_in_account_id: int | None = None
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    purpose: str = Field(min_length=1, max_length=500)
+    note: str | None = None
+    payee_name: str | None = None
+    payee_bank: str | None = None
+    payee_account: str | None = None
+
+    @model_validator(mode="after")
+    def validate_payment_target(self):
+        if self.payment_type == "INTERNAL":
+            if not self.transfer_in_account_id:
+                raise ValueError("内部转账必须选择转入账户")
+            if self.account_id == self.transfer_in_account_id:
+                raise ValueError("转出账户和转入账户不能相同")
+        elif not all([self.payee_name, self.payee_bank, self.payee_account]):
+            raise ValueError("对外付款必须填写完整收款信息")
+        return self
+
+
+class PaymentCreate(PaymentBase):
+    created_by: str = Field(min_length=1, max_length=40)
+
+
+class PaymentUpdate(PaymentBase):
+    operator: str = Field(min_length=1, max_length=40)
+    change_note: str | None = None
+
+
+class OperationLogOut(ORMModel):
+    id: int
+    operator: str
+    action: str
+    content: str
+    note: str | None
+    created_at: datetime
+
+
+class ReceiptOut(ORMModel):
+    id: int
+    original_filename: str
+    size_bytes: int
+    uploaded_by: str
+    uploaded_at: datetime
+    deleted: bool
+    deleted_by: str | None
+    deleted_at: datetime | None
+
+
+class PaymentOut(ORMModel):
+    id: int
+    business_no: str
+    payment_type: PaymentType
+    payment_date: date
+    account_id: int
+    transfer_in_account_id: int | None
+    amount: Decimal
+    purpose: str
+    note: str | None
+    created_by: str
+    payee_name: str | None
+    payee_bank: str | None
+    payee_account: str | None
+    status: PaymentStatus
+    current_handler: str
+    actual_transfer_date: date | None
+    transferrer: str | None
+    authorization_time: datetime | None
+    authorizer: str | None
+    completed_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    receipts: list[ReceiptOut] = []
+    logs: list[OperationLogOut] = []
+
+
+class WorkflowAction(BaseModel):
+    operator: str = Field(min_length=1, max_length=40)
+    occurred_on: date | None = None
+    note: str | None = None
+
+
+class ReturnAction(WorkflowAction):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class CompleteAction(BaseModel):
+    operator: str = Field(min_length=1, max_length=40)
+    note: str | None = None
+
+
+class DashboardBucket(BaseModel):
+    status: PaymentStatus
+    count: int
+    amount: Decimal

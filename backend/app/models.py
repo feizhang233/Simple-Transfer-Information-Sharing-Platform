@@ -1,0 +1,100 @@
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Numeric, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .database import Base
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(40), unique=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class BankAccount(Base):
+    __tablename__ = "bank_accounts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    bank_name: Mapped[str] = mapped_column(String(160))
+    account_no: Mapped[str] = mapped_column(String(64))
+    transfer_keeper: Mapped[str] = mapped_column(String(40))
+    authorization_keeper: Mapped[str] = mapped_column(String(40))
+    note: Mapped[str | None] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class Payment(Base):
+    __tablename__ = "payments"
+    __table_args__ = (
+        Index("ix_payments_status_date", "status", "payment_date"),
+        Index("ix_payments_account_date", "account_id", "payment_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_no: Mapped[str | None] = mapped_column(String(32), unique=True, index=True)
+    payment_type: Mapped[str] = mapped_column(String(20), index=True)
+    payment_date: Mapped[date] = mapped_column(Date, index=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("bank_accounts.id", ondelete="RESTRICT"))
+    transfer_in_account_id: Mapped[int | None] = mapped_column(ForeignKey("bank_accounts.id", ondelete="RESTRICT"))
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    purpose: Mapped[str] = mapped_column(String(500))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(40))
+
+    payee_name: Mapped[str | None] = mapped_column(String(180), index=True)
+    payee_bank: Mapped[str | None] = mapped_column(String(180))
+    payee_account: Mapped[str | None] = mapped_column(String(64))
+
+    status: Mapped[str] = mapped_column(String(32), default="WAITING_TRANSFER", index=True)
+    current_handler: Mapped[str] = mapped_column(String(40))
+    actual_transfer_date: Mapped[date | None] = mapped_column(Date)
+    transferrer: Mapped[str | None] = mapped_column(String(40))
+    authorization_time: Mapped[datetime | None] = mapped_column(DateTime)
+    authorizer: Mapped[str | None] = mapped_column(String(40))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    account: Mapped[BankAccount] = relationship(foreign_keys=[account_id])
+    transfer_in_account: Mapped[BankAccount | None] = relationship(foreign_keys=[transfer_in_account_id])
+    receipts: Mapped[list["Receipt"]] = relationship(back_populates="payment", cascade="all, delete-orphan")
+    logs: Mapped[list["OperationLog"]] = relationship(back_populates="payment", cascade="all, delete-orphan", order_by="OperationLog.created_at")
+
+
+class Receipt(Base):
+    __tablename__ = "receipts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payments.id", ondelete="CASCADE"), index=True)
+    original_filename: Mapped[str] = mapped_column(String(255))
+    stored_filename: Mapped[str] = mapped_column(String(255), unique=True)
+    content_type: Mapped[str] = mapped_column(String(80), default="application/pdf")
+    size_bytes: Mapped[int]
+    uploaded_by: Mapped[str] = mapped_column(String(40))
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    deleted: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    deleted_by: Mapped[str | None] = mapped_column(String(40))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    payment: Mapped[Payment] = relationship(back_populates="receipts")
+
+
+class OperationLog(Base):
+    __tablename__ = "operation_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payments.id", ondelete="CASCADE"), index=True)
+    operator: Mapped[str] = mapped_column(String(40))
+    action: Mapped[str] = mapped_column(String(80))
+    content: Mapped[str] = mapped_column(String(500))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+
+    payment: Mapped[Payment] = relationship(back_populates="logs")
