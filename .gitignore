@@ -91,3 +91,12 @@ bank_receipt_*.pdf
 
 # Explicitly versioned MySQL snapshots (private repository only)
 !/database/snapshots/payment_platform_*.sql.gz
+
+# local production compose (site-specific ports / host bindings)
+docker-compose.yml
+docker-compose.override.yml
+docker-compose.local.yml
+docker-compose.prod.yml
+
+# local deploy artifacts
+/deploy/frontend-dist/
