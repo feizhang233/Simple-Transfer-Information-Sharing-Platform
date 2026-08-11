@@ -48,7 +48,7 @@ type PaymentStatus =
   | "COMPLETED";
 type DrawerMode = "detail" | "new-payment" | "edit-payment" | "new-account" | "edit-account";
 type ActionType = "submit" | "transfer" | "authorize" | "upload" | "complete" | "return" | "uncomplete" | null;
-type UserRole = "DRAFTER" | "ORDER_CREATOR" | "REVIEWER";
+type UserRole = "DRAFTER" | "ORDER_CREATOR" | "REVIEWER" | "ADMIN";
 
 type AppUser = {
   id: number;
@@ -123,8 +123,22 @@ const statusMeta: Record<PaymentStatus, { label: string; short: string; descript
 };
 
 const statusOrder: PaymentStatus[] = ["DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "WAITING_PDF", "COMPLETED"];
-const roleMeta: Record<UserRole, string> = { DRAFTER: "草稿负责人", ORDER_CREATOR: "订单创建人", REVIEWER: "审核人" };
+const roleMeta: Record<UserRole, string> = { DRAFTER: "草稿负责人", ORDER_CREATOR: "订单创建人", REVIEWER: "审核人", ADMIN: "管理员" };
 const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8001/api").replace(/\/$/, "");
+
+/** 管理员拥有全部角色权限。 */
+function hasRole(role: UserRole, ...roles: UserRole[]) {
+  return role === "ADMIN" || roles.includes(role);
+}
+
+/** 本地时区的当天日期 YYYY-MM-DD（新建付款默认付款日）。 */
+function todayISODate() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
 
 const money = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", minimumFractionDigits: 2 });
 const compactMoney = (value: number) => value >= 10000 ? `¥${(value / 10000).toLocaleString("zh-CN", { maximumFractionDigits: 1 })}万` : money.format(value);
@@ -544,7 +558,7 @@ export default function Home() {
   }
 
   const currentUserName = currentUser.name;
-  const canReview = currentUser.role === "REVIEWER";
+  const canReview = hasRole(currentUser.role, "REVIEWER");
 
   return (
     <main className="app-shell">
@@ -837,7 +851,7 @@ function PaymentForm({ mode, payment, accounts, onSubmit, onClose }: { mode: Dra
     <div className="panel-scroll form-scroll">
       <div className="form-section"><h3>付款类型</h3><div className="segmented"><label className={type === "EXTERNAL" ? "active" : ""}><input type="radio" name="type" value="EXTERNAL" checked={type === "EXTERNAL"} onChange={() => setType("EXTERNAL")} /><Building2 size={18} /><span><b>对外付款</b><em>付款与收款账户均可自由填写</em></span></label><label className={type === "INTERNAL" ? "active" : ""}><input type="radio" name="type" value="INTERNAL" checked={type === "INTERNAL"} onChange={() => setType("INTERNAL")} /><ArrowRight size={18} /><span><b>内部转账</b><em>从常用银行账户中选择</em></span></label></div></div>
       <div className="form-section"><h3>通用信息</h3><div className="form-grid">
-        <label><span>付款日期 <i>*</i></span><div className="input-wrap"><CalendarDays size={17} /><input required name="paymentDate" type="date" defaultValue={payment?.paymentDate ?? new Date().toISOString().slice(0, 10)} /></div></label>
+        <label><span>付款日期 <i>*</i></span><div className="input-wrap"><CalendarDays size={17} /><input required name="paymentDate" type="date" defaultValue={payment?.paymentDate ?? todayISODate()} /></div></label>
         <label><span>付款金额 <i>*</i></span><div className="input-wrap"><CircleDollarSign size={17} /><input required name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" defaultValue={payment?.amount} /></div></label>
         {type === "EXTERNAL" ? <label className="full"><span>付款账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><input required name="sourceAccountName" defaultValue={sourceAccountName} placeholder="自由填写付款账户名称或标识" /></div><small className="field-help">无需预先维护账户，也不使用下拉框。</small></label> : <label className="full"><span>转出账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><select required name="accountId" value={sourceAccountId} onChange={(event) => { const nextId = Number(event.target.value); setSourceAccountId(nextId); if (transferTargetId === nextId) setTransferTargetId(""); }}><option value="" disabled>选择平台银行账户</option><optgroup label="常用银行账户">{activeAccounts.map((account) => <option key={account.id} value={account.id}>{account.name} · {account.bank} · {maskAccount(account.accountNo)}</option>)}</optgroup></select><ChevronDown size={15} /></div><small className="field-help">内部转账需要关联平台维护的账户。</small></label>}
         <label className="full"><span>付款用途 <i>*</i></span><div className="input-wrap align-start"><FileText size={17} /><textarea required name="purpose" rows={2} placeholder="简要说明这笔付款的业务用途" defaultValue={payment?.purpose} /></div></label>

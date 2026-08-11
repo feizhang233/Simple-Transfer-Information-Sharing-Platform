@@ -19,11 +19,20 @@ from .models import AuthSession, User
 ROLE_DRAFTER = "DRAFTER"
 ROLE_ORDER_CREATOR = "ORDER_CREATOR"
 ROLE_REVIEWER = "REVIEWER"
+ROLE_ADMIN = "ADMIN"
 ROLE_LABELS = {
     ROLE_DRAFTER: "草稿负责人",
     ROLE_ORDER_CREATOR: "订单创建人",
     ROLE_REVIEWER: "审核人",
+    ROLE_ADMIN: "管理员",
 }
+
+
+def has_role(user: User, *roles: str) -> bool:
+    """管理员拥有全部角色权限；其余用户仅匹配自身角色。"""
+    if user.role == ROLE_ADMIN:
+        return True
+    return user.role in roles
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -105,9 +114,9 @@ def require_roles(*roles: str):
     def dependency(current_user: CurrentUser) -> User:
         if current_user.must_change_password:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "请先在个人设置中修改初始密码")
-        if current_user.role not in roles:
+        if not has_role(current_user, *roles):
             allowed = "、".join(ROLE_LABELS.get(role, role) for role in roles)
-            raise HTTPException(status.HTTP_403_FORBIDDEN, f"此操作仅限{allowed}")
+            raise HTTPException(status.HTTP_403_FORBIDDEN, f"此操作仅限{allowed}或管理员")
         return current_user
 
     return dependency

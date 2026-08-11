@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PaymentType = Literal["EXTERNAL", "INTERNAL"]
 PaymentStatus = Literal["DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "WAITING_PDF", "COMPLETED"]
-UserRole = Literal["DRAFTER", "ORDER_CREATOR", "REVIEWER"]
+UserRole = Literal["DRAFTER", "ORDER_CREATOR", "REVIEWER", "ADMIN"]
 
 
 class ORMModel(BaseModel):

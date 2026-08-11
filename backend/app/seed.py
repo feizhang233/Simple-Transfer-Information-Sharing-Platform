@@ -1,19 +1,53 @@
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .models import User
-from .security import ROLE_DRAFTER, ROLE_ORDER_CREATOR, ROLE_REVIEWER, hash_password
+from .security import ROLE_ADMIN, ROLE_DRAFTER, ROLE_ORDER_CREATOR, ROLE_REVIEWER, hash_password
 
 INITIAL_USERS = (
-    ("user1", "财务录入", ROLE_DRAFTER),
+    ("user1", "财务录入", ROLE_ADMIN),
     ("user2", "付款执行", ROLE_ORDER_CREATOR),
     ("user3", "复核审批", ROLE_REVIEWER),
 )
+
+# 生产环境中可能已改名的管理员身份（按用户名或显示名匹配）
+ADMIN_IDENTITIES = {
+    "usernames": ("user1", "feizhang"),
+    "names": ("FEIZHANG", "财务录入"),
+}
+
+
+def ensure_admin_user(db: Session) -> bool:
+    """将指定账号提升为管理员，拥有全部权限（幂等）。"""
+    users = list(
+        db.scalars(
+            select(User).where(
+                or_(
+                    User.username.in_(ADMIN_IDENTITIES["usernames"]),
+                    User.name.in_(ADMIN_IDENTITIES["names"]),
+                )
+            )
+        )
+    )
+    if not users:
+        return False
+    changed = False
+    for user in users:
+        if user.role != ROLE_ADMIN:
+            user.role = ROLE_ADMIN
+            changed = True
+        if not user.active:
+            user.active = True
+            changed = True
+    if changed:
+        db.commit()
+    return changed
 
 
 def sync_users(db: Session, initial_password: str) -> None:
     """首次启动时创建三个通用角色账号，不写入任何业务数据。"""
     if db.scalar(select(User.id).where(User.username.is_not(None))):
+        ensure_admin_user(db)
         return
 
     active_ids: list[int] = []
@@ -41,3 +75,4 @@ def sync_users(db: Session, initial_password: str) -> None:
     for user in db.scalars(select(User)):
         user.active = user.id in active_ids
     db.commit()
+    ensure_admin_user(db)

@@ -40,9 +40,10 @@ from .schemas import (
     UserOut,
     WorkflowAction,
 )
-from .seed import sync_users
+from .seed import ensure_admin_user, sync_users
 from .security import (
     CurrentUser,
+    ROLE_ADMIN,
     ROLE_DRAFTER,
     ROLE_ORDER_CREATOR,
     ROLE_REVIEWER,
@@ -75,6 +76,7 @@ def startup() -> None:
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         sync_users(db, settings.initial_user_password)
+        ensure_admin_user(db)
 
 
 @app.get("/api/health")
@@ -122,7 +124,10 @@ def visible_receipts(payment: Payment) -> list[Receipt]:
 
 def user_name_for_role(db: Session, role: str) -> str:
     user = db.scalar(select(User).where(User.role == role, User.active.is_(True)).order_by(User.id))
-    return user.name if user else "待分配"
+    if user:
+        return user.name
+    admin = db.scalar(select(User).where(User.role == ROLE_ADMIN, User.active.is_(True)).order_by(User.id))
+    return admin.name if admin else "待分配"
 
 
 @app.post("/api/auth/login", response_model=SessionOut)
