@@ -1,21 +1,19 @@
 from __future__ import annotations
 
-import os
 import json
 import uuid
-from datetime import date, datetime, time
+from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 from sqlalchemy import func, or_, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from .config import get_settings
@@ -28,7 +26,6 @@ from .schemas import (
     AccountOut,
     AccountUpdate,
     CompleteAction,
-    DashboardBucket,
     LoginRequest,
     PaymentCreate,
     PaymentOut,
@@ -40,7 +37,7 @@ from .schemas import (
     UserOut,
     WorkflowAction,
 )
-from .seed import ensure_admin_user, sync_users
+from .seed import sync_users
 from .security import (
     CurrentUser,
     ROLE_ADMIN,
@@ -77,7 +74,6 @@ def startup() -> None:
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         sync_users(db, settings.initial_user_password)
-        ensure_admin_user(db)
 
 
 @app.get("/api/health")
@@ -251,7 +247,9 @@ def filtered_payment_query(
     created_from: datetime | None, created_to: datetime | None, keyword: str | None,
 ):
     query = select(Payment).options(selectinload(Payment.receipts), selectinload(Payment.logs)).order_by(Payment.created_at.desc())
-    if status:
+    if status == "PENDING":
+        query = query.where(Payment.status != "COMPLETED")
+    elif status:
         query = query.where(Payment.status == status)
     if payment_type:
         query = query.where(Payment.payment_type == payment_type)
@@ -580,11 +578,3 @@ async def import_database_file(
         raise HTTPException(422, "导入文件不是有效 JSON") from exc
     result = import_database(db, payload)
     return {"message": "数据库导入完成，PDF 文件不包含在数据库导入中", **result}
-
-
-@app.get("/api/dashboard", response_model=list[DashboardBucket])
-def dashboard(current_user: ReadyUser, db: Session = Depends(get_db)):
-    rows = db.execute(select(Payment.status, func.count(Payment.id), func.coalesce(func.sum(Payment.amount), 0)).group_by(Payment.status)).all()
-    values = {row[0]: (row[1], row[2]) for row in rows}
-    statuses = ("DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "WAITING_PDF", "COMPLETED")
-    return [DashboardBucket(status=status, count=values.get(status, (0, Decimal("0")))[0], amount=values.get(status, (0, Decimal("0")))[1]) for status in statuses]

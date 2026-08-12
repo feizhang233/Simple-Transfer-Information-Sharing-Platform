@@ -138,12 +138,6 @@ class CompleteAction(BaseModel):
     skip_receipt: bool = False
 
 
-class DashboardBucket(BaseModel):
-    status: PaymentStatus
-    count: int
-    amount: Decimal
-
-
 class UserOut(ORMModel):
     id: int
     username: str

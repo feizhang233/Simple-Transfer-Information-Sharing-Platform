@@ -21,8 +21,10 @@ test("server-renders a safe application loading state", async () => {
 
   const html = await response.text();
   assert.match(html, /<title>款序 · 共享付款台<\/title>/);
-  assert.match(html, /正在连接付款平台/);
-  assert.match(html, /正在验证登录状态并加载工作区/);
+  // 未登录设备的 SSR 首屏应直接是登录表单，避免卡在“正在连接”而无法交互。
+  assert.match(html, /登录工作区/);
+  assert.match(html, /使用你的账号登录/);
+  assert.doesNotMatch(html, /正在连接付款平台/);
   assert.doesNotMatch(html, /ChangeMe123!/);
   assert.doesNotMatch(html, /真实姓名|真实账号|真实金额/);
 });
@@ -45,8 +47,16 @@ test("keeps login, IAM and database actions wired to the API", async () => {
   assert.match(page, /常用银行账户/);
   assert.match(page, /payment-form-drawer/);
   assert.match(page, /displayBankName/);
-  assert.match(page, /name="sourceAccountName"/);
-  assert.match(page, /无需预先维护账户，也不使用下拉框/);
+  assert.match(page, /name="accountId"/);
+  assert.match(page, /待处理事项/);
+  assert.match(page, /notification-panel/);
+  assert.match(page, /payment_platform_notifications_read_/);
+  assert.match(page, /openNotificationPayment/);
+  assert.match(page, /待你处理/);
+  assert.match(page, /payment-\$/);
+  assert.match(page, /transferInAccountId/);
+  assert.match(page, /对方账户始终可见/);
+  assert.match(page, /对外付款也从平台维护的账户中选择转出账户/);
   assert.match(page, /name="status"/);
   assert.match(page, /skip_receipt/);
   assert.match(page, /跳过 PDF 并完成/);

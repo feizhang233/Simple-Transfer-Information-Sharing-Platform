@@ -45,8 +45,24 @@ pm2 save
 cd /home/fei/Work/Simple-Transfer-Information-Sharing-Platform
 npm ci
 NODE_OPTIONS='--max-old-space-size=768' npm run build
+# 必须立刻重启：否则 SSR 仍引用旧的 /assets/* 哈希，而磁盘文件已被新构建替换。
+# 中间态若被 Cloudflare 缓存 404，新设备会一直卡在“正在连接付款平台”。
 pm2 restart payment-web
 ```
+
+构建后建议立刻核验（本地与公网都应 200）：
+
+```bash
+html=$(curl -sS http://127.0.0.1:8004/)
+for f in $(printf '%s' "$html" | tr '"' '\n' | grep -E '^/assets/'); do
+  curl -sS -o /dev/null -w "%{http_code} $f\n" "http://127.0.0.1:8004$f"
+done
+for f in $(curl -sS https://information-share.feizhang233.com/ | tr '"' '\n' | grep -E '^/assets/'); do
+  curl -sS -o /dev/null -w "%{http_code} $f\n" "https://information-share.feizhang233.com$f"
+done
+```
+
+若公网返回 `cf-cache-status: HIT` 且状态为 404，请在 Cloudflare 控制台对该 hostname 做 **Purge Cache**（或至少 purge 对应 `/assets/*` URL），再重新核验。
 
 ## 健康检查
 

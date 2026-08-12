@@ -2,7 +2,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .models import User
-from .security import ROLE_ADMIN, ROLE_DRAFTER, ROLE_ORDER_CREATOR, ROLE_REVIEWER, hash_password
+from .security import ROLE_ADMIN, ROLE_ORDER_CREATOR, ROLE_REVIEWER, hash_password
 
 INITIAL_USERS = (
     ("user1", "财务录入", ROLE_ADMIN),

@@ -46,6 +46,7 @@ type PaymentStatus =
   | "WAITING_AUTHORIZATION"
   | "WAITING_PDF"
   | "COMPLETED";
+type StatusFilter = PaymentStatus | "PENDING" | "ALL";
 type DrawerMode = "detail" | "new-payment" | "edit-payment" | "new-account" | "edit-account";
 type ActionType = "submit" | "transfer" | "authorize" | "upload" | "complete" | "return" | "uncomplete" | null;
 type UserRole = "DRAFTER" | "ORDER_CREATOR" | "REVIEWER" | "ADMIN";
@@ -54,6 +55,16 @@ type PendingNav =
   | { type: "close" }
   | { type: "new-payment" }
   | { type: "edit-payment" };
+type NotificationItem = {
+  id: string;
+  paymentId: number;
+  status: PaymentStatus;
+  title: string;
+  description: string;
+  meta: string;
+  isMine: boolean;
+  unread: boolean;
+};
 
 type AppUser = {
   id: number;
@@ -128,6 +139,7 @@ const statusMeta: Record<PaymentStatus, { label: string; short: string; descript
 };
 
 const statusOrder: PaymentStatus[] = ["DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "WAITING_PDF", "COMPLETED"];
+const openStatusOrder: PaymentStatus[] = statusOrder.filter((status) => status !== "COMPLETED");
 const roleMeta: Record<UserRole, string> = { DRAFTER: "草稿负责人", ORDER_CREATOR: "订单创建人", REVIEWER: "审核人", ADMIN: "管理员" };
 const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8001/api").replace(/\/$/, "");
 
@@ -228,10 +240,11 @@ export default function Home() {
   const [teamUsers, setTeamUsers] = useState<AppUser[]>([]);
   const [authToken, setAuthToken] = useState("");
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  // 默认先展示登录页：无 token 的设备不会卡在“正在连接”；有 token 时再短暂进入校验态。
+  const [authLoading, setAuthLoading] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
-  const [activeStatus, setActiveStatus] = useState<PaymentStatus | "ALL">("ALL");
+  const [activeStatus, setActiveStatus] = useState<StatusFilter>("PENDING");
   const [typeFilter, setTypeFilter] = useState<PaymentType | "ALL">("ALL");
   const [accountFilter, setAccountFilter] = useState<number | "ALL">("ALL");
   const [searchInput, setSearchInput] = useState("");
@@ -250,6 +263,8 @@ export default function Home() {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [action, setAction] = useState<ActionType>(null);
   const [toast, setToast] = useState("");
+  const [notificationOpen, setNotificationOpen] = useState(false);
+  const [readNotificationIds, setReadNotificationIds] = useState<Set<string>>(() => new Set());
   const [mobileNav, setMobileNav] = useState(false);
   const [accountEditingId, setAccountEditingId] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -260,9 +275,43 @@ export default function Home() {
   const selected = payments.find((item) => item.id === selectedId);
   const accountMap = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts]);
   const canEdit = canEditPayments(currentUser);
+  const currentUserName = currentUser?.name ?? "";
 
   const counts = useMemo(() => Object.fromEntries(statusOrder.map((status) => [status, payments.filter((item) => item.status === status).length])) as Record<PaymentStatus, number>, [payments]);
   const totals = useMemo(() => Object.fromEntries(statusOrder.map((status) => [status, payments.filter((item) => item.status === status).reduce((sum, item) => sum + item.amount, 0)])) as Record<PaymentStatus, number>, [payments]);
+  const openCount = useMemo(() => openStatusOrder.reduce((sum, status) => sum + counts[status], 0), [counts]);
+  const notificationStorageKey = currentUser ? `payment_platform_notifications_read_${currentUser.username}` : "";
+  const notificationItems = useMemo<NotificationItem[]>(() => {
+    if (!currentUserName) return [];
+    return payments
+      .filter((item) => item.status !== "COMPLETED")
+      .filter((item) => item.currentHandler === currentUserName || item.createdBy === currentUserName)
+      .map((item) => {
+        const counterparty = item.type === "EXTERNAL"
+          ? item.payeeName
+          : accountMap.get(item.transferInAccountId ?? 0)?.name;
+        const assignedToMe = item.currentHandler === currentUserName;
+        // 已读键只绑定付款 id 与状态，避免 updatedAt 变化冲掉已读。
+        const id = `payment-${item.id}-${item.status}`;
+        return {
+          id,
+          paymentId: item.id,
+          status: item.status,
+          title: `${assignedToMe ? "待你处理" : "我创建的"} · ${statusMeta[item.status].short}`,
+          description: `${counterparty || item.businessNo} · ${item.purpose}`,
+          meta: `${item.businessNo} · ${item.paymentDate} · ${money.format(item.amount)}`,
+          isMine: assignedToMe,
+          unread: !readNotificationIds.has(id),
+        };
+      })
+      .sort((a, b) => {
+        if (Number(b.isMine) !== Number(a.isMine)) return Number(b.isMine) - Number(a.isMine);
+        if (Number(b.unread) !== Number(a.unread)) return Number(b.unread) - Number(a.unread);
+        return b.paymentId - a.paymentId;
+      })
+      .slice(0, 20);
+  }, [payments, accountMap, currentUserName, readNotificationIds]);
+  const unreadNotificationCount = notificationItems.filter((item) => item.unread && item.isMine).length;
 
   // 文本筛选防抖：输入为空时立即恢复完整列表，有内容时延迟匹配，避免频繁重算。
   useEffect(() => {
@@ -315,7 +364,9 @@ export default function Home() {
       ].filter(Boolean).join(" ");
       const payeeText = [item.payeeName, item.payeeBank, item.payeeAccount, recipient].filter(Boolean).join(" ");
       const companyText = [recipient, sourceAccount, item.payeeName].filter(Boolean).join(" ");
-      return (activeStatus === "ALL" || item.status === activeStatus)
+      const statusMatches = activeStatus === "ALL"
+        || (activeStatus === "PENDING" ? item.status !== "COMPLETED" : item.status === activeStatus);
+      return statusMatches
         && (typeFilter === "ALL" || item.type === typeFilter)
         && (accountFilter === "ALL" || item.accountId === accountFilter)
         && fuzzyMatch(text, search)
@@ -326,13 +377,14 @@ export default function Home() {
     });
   }, [payments, activeStatus, typeFilter, accountFilter, search, payeeFilter, companyFilter, dateFrom, dateTo, accountMap]);
 
-  async function loadWorkspace(token: string) {
+  async function loadWorkspace(token: string, signal?: AbortSignal) {
     const [user, userList, accountList, paymentList] = await Promise.all([
-      apiRequest<AppUser>("/auth/me", token),
-      apiRequest<AppUser[]>("/users", token),
-      apiRequest<Record<string, unknown>[]>("/accounts?include_inactive=true", token),
-      apiRequest<Record<string, unknown>[]>("/payments", token),
+      apiRequest<AppUser>("/auth/me", token, { signal }),
+      apiRequest<AppUser[]>("/users", token, { signal }),
+      apiRequest<Record<string, unknown>[]>("/accounts?include_inactive=true", token, { signal }),
+      apiRequest<Record<string, unknown>[]>("/payments", token, { signal }),
     ]);
+    if (signal?.aborted) return;
     setCurrentUser(user);
     setTeamUsers(userList);
     setAccounts(accountList.map(apiAccount));
@@ -342,21 +394,66 @@ export default function Home() {
   }
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("payment_platform_token");
-    const timer = window.setTimeout(() => {
-      if (!saved) {
-        setAuthLoading(false);
+    if (!notificationStorageKey) {
+      setReadNotificationIds(new Set());
+      return;
+    }
+    const raw = window.localStorage.getItem(notificationStorageKey);
+    try {
+      setReadNotificationIds(new Set(raw ? JSON.parse(raw) as string[] : []));
+    } catch {
+      setReadNotificationIds(new Set());
+    }
+  }, [notificationStorageKey]);
+
+  useEffect(() => {
+    if (!notificationOpen) return;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setNotificationOpen(false);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [notificationOpen]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 12_000);
+
+    async function bootstrapSession() {
+      let saved = "";
+      try {
+        saved = window.localStorage.getItem("payment_platform_token") || "";
+      } catch {
         return;
       }
-      loadWorkspace(saved).then(() => {
-        setAuthToken(saved);
-      }).catch(() => {
-        window.localStorage.removeItem("payment_platform_token");
-        setAuthToken("");
-        setCurrentUser(null);
-      }).finally(() => setAuthLoading(false));
-    }, 0);
-    return () => window.clearTimeout(timer);
+      if (!saved) return;
+
+      setAuthLoading(true);
+      try {
+        await loadWorkspace(saved, controller.signal);
+        if (!cancelled) setAuthToken(saved);
+      } catch {
+        try {
+          window.localStorage.removeItem("payment_platform_token");
+        } catch {
+          // ignore storage failures
+        }
+        if (!cancelled) {
+          setAuthToken("");
+          setCurrentUser(null);
+        }
+      } finally {
+        if (!cancelled) setAuthLoading(false);
+      }
+    }
+
+    void bootstrapSession();
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearTimeout(timeout);
+    };
   }, []);
 
   function notify(message: string) {
@@ -364,7 +461,34 @@ export default function Home() {
     window.setTimeout(() => setToast(""), 2600);
   }
 
-  function navigate(next: Page, status: PaymentStatus | "ALL" = "ALL") {
+  function saveReadNotifications(next: Set<string>) {
+    setReadNotificationIds(next);
+    if (notificationStorageKey) window.localStorage.setItem(notificationStorageKey, JSON.stringify([...next]));
+  }
+
+  function markNotificationRead(id: string) {
+    if (readNotificationIds.has(id)) return;
+    saveReadNotifications(new Set([...readNotificationIds, id]));
+  }
+
+  function markAllNotificationsRead() {
+    saveReadNotifications(new Set([...readNotificationIds, ...notificationItems.map((item) => item.id)]));
+  }
+
+  function openNotificationPayment(item: NotificationItem) {
+    markNotificationRead(item.id);
+    setNotificationOpen(false);
+    setPage("payments");
+    setActiveStatus(item.status === "COMPLETED" ? "ALL" : "PENDING");
+    setSelectedId(item.paymentId);
+    setDrawerMode("detail");
+    setDrawerOpen(true);
+    setFormDirty(false);
+    setDeleteConfirmOpen(false);
+    setMobileNav(false);
+  }
+
+  function navigate(next: Page, status: StatusFilter = "PENDING") {
     setPage(next);
     setActiveStatus(status);
     setDrawerMode("detail");
@@ -372,6 +496,7 @@ export default function Home() {
     setFormDirty(false);
     setPendingNav(null);
     setDeleteConfirmOpen(false);
+    setNotificationOpen(false);
     setMobileNav(false);
   }
 
@@ -547,9 +672,13 @@ export default function Home() {
     }
     const form = new FormData(event.currentTarget);
     const type = String(form.get("type")) as PaymentType;
-    const accountId = type === "INTERNAL" ? Number(form.get("accountId")) : undefined;
+    const accountId = Number(form.get("accountId")) || undefined;
     const transferInAccountId = Number(form.get("transferInAccountId")) || undefined;
     const amount = Number(form.get("amount"));
+    if (!accountId) {
+      pendingAfterSaveRef.current = null;
+      return notify("请选择转出账户");
+    }
     if (!(amount > 0)) {
       pendingAfterSaveRef.current = null;
       return notify("付款金额必须大于零");
@@ -558,12 +687,18 @@ export default function Home() {
       pendingAfterSaveRef.current = null;
       return notify("转出账户和转入账户不能相同");
     }
+    const selectedSourceAccount = accountMap.get(accountId);
+    if (type === "INTERNAL" && !transferInAccountId) {
+      pendingAfterSaveRef.current = null;
+      return notify("请选择转入账户");
+    }
     const data = {
       payment_type: type,
       payment_date: String(form.get("paymentDate")),
-      account_id: type === "INTERNAL" ? accountId : null,
+      account_id: accountId,
       transfer_in_account_id: type === "INTERNAL" ? transferInAccountId : null,
-      source_account_name: type === "EXTERNAL" ? String(form.get("sourceAccountName")).trim() : null,
+      // 始终写入转出账户名称，重开详情时即使账户列表变化也能显示。
+      source_account_name: selectedSourceAccount?.name ?? null,
       amount,
       purpose: String(form.get("purpose")),
       note: String(form.get("note") || ""),
@@ -802,7 +937,6 @@ export default function Home() {
     return <LoginScreen error={loginError} onSubmit={handleLogin} />;
   }
 
-  const currentUserName = currentUser.name;
   const canReview = hasRole(currentUser.role, "REVIEWER");
 
   return (
@@ -837,7 +971,66 @@ export default function Home() {
           <button className="mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={22} /></button>
           <div className="breadcrumbs"><span>款序</span><ChevronRight size={14} /><b>{page === "dashboard" ? "首页工作台" : page === "payments" ? "付款管理" : "银行账户设置"}</b></div>
           <div className="top-actions">
-            <button className="icon-button" aria-label="通知"><Bell size={19} /><i /></button>
+            <div className="notification-wrap">
+              <button
+                type="button"
+                className={`icon-button notification-button ${notificationOpen ? "active" : ""}`}
+                aria-label={unreadNotificationCount > 0 ? `通知，${unreadNotificationCount} 条待你处理` : "通知"}
+                aria-expanded={notificationOpen}
+                aria-haspopup="dialog"
+                onClick={() => setNotificationOpen((open) => !open)}
+              >
+                <Bell size={19} />
+                {unreadNotificationCount > 0 && <i aria-hidden="true">{unreadNotificationCount > 9 ? "9+" : unreadNotificationCount}</i>}
+              </button>
+              {notificationOpen && (
+                <>
+                  <button type="button" className="notification-layer" aria-label="关闭通知" onClick={() => setNotificationOpen(false)} />
+                  <div className="notification-panel" role="dialog" aria-label="通知中心">
+                    <div className="notification-head">
+                      <div>
+                        <b>通知</b>
+                        <span>
+                          {unreadNotificationCount > 0
+                            ? `${unreadNotificationCount} 条待你处理 · 共 ${openCount} 笔进行中`
+                            : `${openCount} 笔付款正在处理中`}
+                        </span>
+                      </div>
+                      {notificationItems.some((item) => item.unread) && (
+                        <button type="button" onClick={markAllNotificationsRead}>全部已读</button>
+                      )}
+                    </div>
+                    <div className="notification-list">
+                      {notificationItems.length > 0 ? notificationItems.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={item.unread ? "unread" : ""}
+                          onClick={() => openNotificationPayment(item)}
+                        >
+                          <span className={`notification-status ${item.status.toLowerCase()}`}><i /></span>
+                          <span>
+                            <b>{item.title}</b>
+                            <em>{item.description}</em>
+                            <small>{item.meta}</small>
+                          </span>
+                          {item.unread && <strong>新</strong>}
+                        </button>
+                      )) : (
+                        <div className="notification-empty">
+                          <CheckCircle2 size={22} />
+                          <b>暂无待处理通知</b>
+                          <span>创建或推进付款后，相关事项会出现在这里</span>
+                        </div>
+                      )}
+                    </div>
+                    <button type="button" className="notification-footer" onClick={() => { setNotificationOpen(false); navigate("payments", "PENDING"); }}>
+                      查看全部待处理<ArrowRight size={15} />
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
             <button className="user-switch" onClick={() => setProfileOpen(true)} aria-label="修改个人资料"><div className="avatar small">{initials(currentUserName)}</div><span>{currentUserName}</span><ChevronDown size={14} /></button>
           </div>
         </header>
@@ -854,8 +1047,9 @@ export default function Home() {
             </div>
 
             <div className="status-tabs" role="tablist">
-              <button className={activeStatus === "ALL" ? "active" : ""} onClick={() => setActiveStatus("ALL")}><span>全部</span><em>{payments.length}</em></button>
+              <button className={activeStatus === "PENDING" ? "active" : ""} onClick={() => setActiveStatus("PENDING")}><span>待处理事项</span><em>{openCount}</em></button>
               {statusOrder.map((status) => <button key={status} className={`${activeStatus === status ? "active" : ""} ${status.toLowerCase()}`} onClick={() => setActiveStatus(status)}><span>{statusMeta[status].label}</span><em>{counts[status]}</em></button>)}
+              <button className={activeStatus === "ALL" ? "active" : ""} onClick={() => setActiveStatus("ALL")}><span>全部</span><em>{payments.length}</em></button>
             </div>
 
             <div className="filter-bar">
@@ -865,7 +1059,7 @@ export default function Home() {
               <div className="filter-field"><UserRound size={16} /><input value={payeeInput} onChange={(event) => setPayeeInput(event.target.value)} placeholder="收款方" /></div>
               <div className="filter-field company-filter"><Building2 size={16} /><input value={companyInput} onChange={(event) => setCompanyInput(event.target.value)} placeholder="公司名称" /></div>
               <div className="date-range"><CalendarDays size={16} /><input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} aria-label="开始日期" /><span>—</span><input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} aria-label="结束日期" /></div>
-              {(searchInput || payeeInput || companyInput || dateFrom || dateTo || typeFilter !== "ALL" || accountFilter !== "ALL") && <button className="clear-filter" onClick={() => { setSearchInput(""); setPayeeInput(""); setCompanyInput(""); setSearch(""); setPayeeFilter(""); setCompanyFilter(""); setDateFrom(""); setDateTo(""); setTypeFilter("ALL"); setAccountFilter("ALL"); }}>清除</button>}
+              {(searchInput || payeeInput || companyInput || dateFrom || dateTo || typeFilter !== "ALL" || accountFilter !== "ALL" || activeStatus !== "PENDING") && <button className="clear-filter" onClick={() => { setSearchInput(""); setPayeeInput(""); setCompanyInput(""); setSearch(""); setPayeeFilter(""); setCompanyFilter(""); setDateFrom(""); setDateTo(""); setTypeFilter("ALL"); setAccountFilter("ALL"); setActiveStatus("PENDING"); }}>清除</button>}
             </div>
 
             <div className="payment-workspace">
@@ -876,13 +1070,20 @@ export default function Home() {
                     <thead><tr><th>业务编号</th><th>付款信息</th><th>付款账户</th><th>收款方 / 转入账户</th><th className="amount-cell">金额</th><th>当前状态</th><th>处理人</th><th aria-label="更多" /></tr></thead>
                     <tbody>
                       {filteredPayments.map((item) => {
-                        const recipient = item.type === "EXTERNAL" ? item.payeeName : accountMap.get(item.transferInAccountId ?? 0)?.name;
-                        const sourceAccount = item.sourceAccountName || accountMap.get(item.accountId ?? 0)?.name || "—";
+                        const sourceLinked = accountMap.get(item.accountId ?? 0);
+                        const targetLinked = accountMap.get(item.transferInAccountId ?? 0);
+                        const sourceAccount = item.sourceAccountName || sourceLinked?.name || "—";
+                        const recipient = item.type === "EXTERNAL" ? item.payeeName : targetLinked?.name;
+                        const recipientMeta = item.type === "EXTERNAL"
+                          ? [item.payeeBank, item.payeeAccount ? maskAccount(item.payeeAccount) : ""].filter(Boolean).join(" · ")
+                          : targetLinked
+                            ? `${targetLinked.bank} · ${maskAccount(targetLinked.accountNo)}`
+                            : "";
                         return <tr key={item.id} className={selectedId === item.id && drawerOpen ? "selected" : ""} onClick={() => openPaymentDetail(item.id)}>
                           <td><b className="business-no">{item.businessNo}</b><span className="subtext">创建于 {item.createdAt.slice(5)}</span></td>
                           <td><span className={`type-badge ${item.type.toLowerCase()}`}>{item.type === "EXTERNAL" ? "对外" : "内部"}</span><span className="date-text">{item.paymentDate}</span></td>
-                          <td><b>{sourceAccount}</b><span className="subtext">{item.type === "EXTERNAL" ? "自由填写" : accountMap.get(item.accountId ?? 0)?.bank.split(" · ")[0]}</span></td>
-                          <td><b>{recipient}</b><span className="subtext truncate">{item.purpose}</span></td>
+                          <td><b>{sourceAccount}</b><span className="subtext">{sourceLinked ? `${sourceLinked.bank} · ${maskAccount(sourceLinked.accountNo)}` : "平台账户"}</span></td>
+                          <td><b>{recipient || "—"}</b><span className="subtext truncate">{recipientMeta || item.purpose}</span></td>
                           <td className="amount-cell"><b>{money.format(item.amount)}</b></td>
                           <td><span className={`status-pill ${item.status.toLowerCase()}`}><i />{statusMeta[item.status].short}</span></td>
                           <td><span className="handler"><span className="avatar tiny">{item.currentHandler === "—" ? <Check size={12} /> : initials(item.currentHandler)}</span>{item.currentHandler}</span></td>
@@ -973,11 +1174,11 @@ export default function Home() {
   );
 }
 
-function Dashboard({ currentUser, payments, accounts, counts, totals, canCreate, onNavigate, onSelect, onCreate }: { currentUser: string; payments: Payment[]; accounts: Account[]; counts: Record<PaymentStatus, number>; totals: Record<PaymentStatus, number>; canCreate: boolean; onNavigate: (page: Page, status?: PaymentStatus | "ALL") => void; onSelect: (id: number) => void; onCreate: () => void }) {
+function Dashboard({ currentUser, payments, accounts, counts, totals, canCreate, onNavigate, onSelect, onCreate }: { currentUser: string; payments: Payment[]; accounts: Account[]; counts: Record<PaymentStatus, number>; totals: Record<PaymentStatus, number>; canCreate: boolean; onNavigate: (page: Page, status?: StatusFilter) => void; onSelect: (id: number) => void; onCreate: () => void }) {
   const accountMap = new Map(accounts.map((account) => [account.id, account]));
   const todayLabel = new Intl.DateTimeFormat("en-US", { weekday: "long", day: "2-digit", month: "long" }).format(new Date()).toUpperCase();
-  const openCount = counts.DRAFT + counts.WAITING_TRANSFER + counts.WAITING_AUTHORIZATION + counts.WAITING_PDF;
-  const openAmount = totals.DRAFT + totals.WAITING_TRANSFER + totals.WAITING_AUTHORIZATION + totals.WAITING_PDF;
+  const openCount = openStatusOrder.reduce((sum, status) => sum + counts[status], 0);
+  const openAmount = openStatusOrder.reduce((sum, status) => sum + totals[status], 0);
   const attentionItems = payments.filter((item) => item.status !== "COMPLETED").sort((a, b) => a.paymentDate.localeCompare(b.paymentDate)).slice(0, 16);
   const activityItems = payments
     .flatMap((payment) => payment.logs.map((log) => ({ ...log, payment })))
@@ -996,9 +1197,9 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, canCreate,
     WAITING_PDF: "#4b91b7",
     COMPLETED: "#3d9a75",
   };
-  const statusGradient = statusOrder.reduce((accumulator, status) => {
+  const statusGradient = openStatusOrder.reduce((accumulator, status) => {
     if (counts[status] <= 0) return accumulator;
-    const nextCursor = accumulator.cursor + (counts[status] / Math.max(payments.length, 1)) * 100;
+    const nextCursor = accumulator.cursor + (counts[status] / Math.max(openCount, 1)) * 100;
     return {
       cursor: nextCursor,
       parts: [...accumulator.parts, `${chartColors[status]} ${accumulator.cursor}% ${nextCursor}%`],
@@ -1037,11 +1238,11 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, canCreate,
         </div>
       </div>
       <div className="chart-card status-chart-card">
-        <div className="chart-heading"><div><span className="chart-kicker">STATUS MIX</span><h2>付款状态分布</h2><p>共 {payments.length} 笔记录</p></div></div>
+        <div className="chart-heading"><div><span className="chart-kicker">STATUS MIX</span><h2>付款状态分布</h2><p>{openCount} 笔处理中，不含已完成</p></div></div>
         <div className="status-chart-body">
           <div className="donut-chart" style={{ background: statusGradient ? `conic-gradient(${statusGradient})` : "#ece8ef" }}><span><b>{openCount}</b><em>处理中</em></span></div>
           <div className="chart-legend">
-            {statusOrder.map((status) => <button key={status} onClick={() => onNavigate("payments", status)}><i style={{ background: chartColors[status] }} /><span>{statusMeta[status].label}</span><b>{counts[status]}</b></button>)}
+            {openStatusOrder.map((status) => <button key={status} onClick={() => onNavigate("payments", status)}><i style={{ background: chartColors[status] }} /><span>{statusMeta[status].label}</span><b>{counts[status]}</b></button>)}
           </div>
         </div>
       </div>
@@ -1087,10 +1288,23 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, canCreate,
 function PaymentDetail({ payment, accounts, canEdit, canDeleteDraft, onClose, onEdit, onDeleteDraft, onAction, onDeleteReceipt, onPreview, onDownload }: { payment: Payment; accounts: Account[]; canEdit: boolean; canDeleteDraft: boolean; onClose: () => void; onEdit: () => void; onDeleteDraft: () => void; onAction: (action: ActionType) => void; onDeleteReceipt: (id: number) => void; onPreview: (receipt: Receipt) => void; onDownload: (receipt: Receipt) => void }) {
   const accountMap = new Map(accounts.map((account) => [account.id, account]));
   const linkedSourceAccount = accountMap.get(payment.accountId ?? 0);
+  const recipientAccount = accountMap.get(payment.transferInAccountId ?? 0);
   const sourceAccount = payment.sourceAccountName || linkedSourceAccount?.name || "未填写";
+  const sourceAccountMeta = linkedSourceAccount
+    ? `${linkedSourceAccount.bank} · ${maskAccount(linkedSourceAccount.accountNo)}`
+    : payment.sourceAccountName
+      ? "平台账户"
+      : "账户信息待补充";
   const progressStatuses: PaymentStatus[] = payment.type === "INTERNAL" ? ["DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "COMPLETED"] : statusOrder;
   const stepIndex = Math.max(0, progressStatuses.indexOf(payment.status));
-  const recipient = payment.type === "EXTERNAL" ? payment.payeeName : accountMap.get(payment.transferInAccountId ?? 0)?.name;
+  const recipient = payment.type === "EXTERNAL" ? payment.payeeName : recipientAccount?.name;
+  const recipientMeta = payment.type === "EXTERNAL"
+    ? `${payment.payeeBank ?? "收款银行未填写"} · ${payment.payeeAccount ? maskAccount(payment.payeeAccount) : "账号未填写"}`
+    : recipientAccount
+      ? `${recipientAccount.bank} · ${maskAccount(recipientAccount.accountNo)}${recipientAccount.active ? "" : " · 已停用"}`
+      : payment.transferInAccountId
+        ? `关联账户 #${payment.transferInAccountId}`
+        : "账户信息待补充";
   return <>
     <div className="panel-header">
       <div><span className={`status-pill ${payment.status.toLowerCase()}`}><i />{statusMeta[payment.status].label}</span><h2>{payment.businessNo}</h2><p>创建于 {payment.createdAt}</p></div>
@@ -1105,16 +1319,22 @@ function PaymentDetail({ payment, accounts, canEdit, canDeleteDraft, onClose, on
         {payment.status !== "COMPLETED" && <div className="current-task"><Clock3 size={17} /><span><b>{statusMeta[payment.status].description}</b><em>当前处理人：{payment.currentHandler}</em></span></div>}
       </section>
 
-      <section className="detail-section">
+      <section className="detail-section payment-info-section">
         <div className="section-title"><h3>付款信息</h3>{canEdit && <button onClick={onEdit}><Pencil size={15} />编辑</button>}</div>
-        <div className="amount-hero"><span>付款金额</span><strong>{money.format(payment.amount)}</strong><em>{payment.type === "EXTERNAL" ? "对外付款" : "账户间内部转账"}</em></div>
-        <dl className="detail-grid">
-          <div><dt>付款日期</dt><dd>{payment.paymentDate}</dd></div><div><dt>录入人</dt><dd>{payment.createdBy}</dd></div>
-          <div className="full"><dt>付款账户</dt><dd>{sourceAccount}<small>{payment.type === "EXTERNAL" ? "自由填写" : `${linkedSourceAccount?.bank} · ${maskAccount(linkedSourceAccount?.accountNo ?? "")}`}</small></dd></div>
-          <div className="full"><dt>{payment.type === "EXTERNAL" ? "收款方" : "转入账户"}</dt><dd>{recipient}<small>{payment.type === "EXTERNAL" ? `${payment.payeeBank} · ${maskAccount(payment.payeeAccount ?? "")}` : `${accountMap.get(payment.transferInAccountId ?? 0)?.bank} · ${maskAccount(accountMap.get(payment.transferInAccountId ?? 0)?.accountNo ?? "")}`}</small></dd></div>
-          <div className="full"><dt>付款用途</dt><dd>{payment.purpose}</dd></div>
-          {payment.note && <div className="full"><dt>备注</dt><dd>{payment.note}</dd></div>}
-        </dl>
+        <div className="detail-overview">
+          <div className="amount-hero"><span>付款金额</span><strong>{money.format(payment.amount)}</strong><em>{payment.type === "EXTERNAL" ? "对外付款" : "账户间内部转账"}</em></div>
+          <dl className="detail-grid key-facts">
+            <div><dt>付款日期</dt><dd>{payment.paymentDate}</dd></div>
+            <div><dt>录入人</dt><dd>{payment.createdBy}</dd></div>
+            <div className="full"><dt>付款用途</dt><dd>{payment.purpose}</dd></div>
+            {payment.note && <div className="full"><dt>备注</dt><dd>{payment.note}</dd></div>}
+          </dl>
+        </div>
+        <div className="account-route">
+          <div className="route-card"><span>转出账户</span><b>{sourceAccount}</b><em>{sourceAccountMeta}</em></div>
+          <ArrowRight size={18} />
+          <div className="route-card"><span>{payment.type === "EXTERNAL" ? "收款方" : "转入账户"}</span><b>{recipient || "未填写"}</b><em>{recipientMeta}</em></div>
+        </div>
       </section>
 
       {payment.type === "INTERNAL" ? <section className="detail-section">
@@ -1143,21 +1363,33 @@ function PaymentDetail({ payment, accounts, canEdit, canDeleteDraft, onClose, on
   </>;
 }
 
+function accountOptionLabel(account: Account) {
+  return `${account.name} · ${account.bank} · ${maskAccount(account.accountNo)}${account.active ? "" : " · 已停用"}`;
+}
+
 function PaymentForm({ formRef, mode, payment, accounts, onDirtyChange, onSubmit, onClose }: { formRef: RefObject<HTMLFormElement | null>; mode: DrawerMode; payment?: Payment; accounts: Account[]; onDirtyChange: (dirty: boolean) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onClose: () => void }) {
   const [type, setType] = useState<PaymentType>(payment?.type ?? "EXTERNAL");
   const [sourceAccountId, setSourceAccountId] = useState<number | "">(payment?.accountId ?? "");
   const [transferTargetId, setTransferTargetId] = useState<number | "">(payment?.transferInAccountId ?? "");
-  const activeAccounts = accounts.filter((account) => account.active || account.id === payment?.accountId);
-  const internalTargetAccounts = activeAccounts.filter((account) => account.id !== sourceAccountId);
-  const sourceAccountName = payment?.sourceAccountName || accounts.find((account) => account.id === payment?.accountId)?.name || "";
+  // 重开编辑时保留本单已选转出/转入账户（含停用），避免对方账户从下拉中消失。
+  const selectableAccounts = accounts.filter((account) => (
+    account.active
+    || account.id === payment?.accountId
+    || account.id === payment?.transferInAccountId
+  ));
+  const internalTargetAccounts = selectableAccounts.filter((account) => account.id !== sourceAccountId);
+  const sourceMissing = Boolean(sourceAccountId && !selectableAccounts.some((account) => account.id === sourceAccountId));
+  const targetMissing = Boolean(type === "INTERNAL" && transferTargetId && !internalTargetAccounts.some((account) => account.id === transferTargetId));
+  const missingSource = sourceMissing && sourceAccountId !== "" ? accounts.find((account) => account.id === sourceAccountId) : undefined;
+  const missingTarget = targetMissing && transferTargetId !== "" ? accounts.find((account) => account.id === transferTargetId) : undefined;
   return <form ref={formRef} className="drawer-form" onSubmit={onSubmit} onInput={() => onDirtyChange(true)} onChange={() => onDirtyChange(true)}>
     <div className="panel-header form-header"><div><span className="eyebrow">{mode === "edit-payment" ? "EDIT PAYMENT" : "NEW PAYMENT"}</span><h2>{mode === "edit-payment" ? "编辑付款记录" : "新增付款记录"}</h2><p>{mode === "edit-payment" ? `${payment?.businessNo} · 所有字段与流程状态均可修改` : "填写基础信息后保存，后续可随时继续修改"}</p></div><button type="button" className="icon-button panel-close" onClick={onClose}><X size={19} /></button></div>
     <div className="panel-scroll form-scroll">
-      <div className="form-section"><h3>付款类型</h3><div className="segmented"><label className={type === "EXTERNAL" ? "active" : ""}><input type="radio" name="type" value="EXTERNAL" checked={type === "EXTERNAL"} onChange={() => setType("EXTERNAL")} /><Building2 size={18} /><span><b>对外付款</b><em>付款与收款账户均可自由填写</em></span></label><label className={type === "INTERNAL" ? "active" : ""}><input type="radio" name="type" value="INTERNAL" checked={type === "INTERNAL"} onChange={() => setType("INTERNAL")} /><ArrowRight size={18} /><span><b>内部转账</b><em>从常用银行账户中选择</em></span></label></div></div>
+      <div className="form-section"><h3>付款类型</h3><div className="segmented"><label className={type === "EXTERNAL" ? "active" : ""}><input type="radio" name="type" value="EXTERNAL" checked={type === "EXTERNAL"} onChange={() => setType("EXTERNAL")} /><Building2 size={18} /><span><b>对外付款</b><em>转出账户下拉选择，收款方自由填写</em></span></label><label className={type === "INTERNAL" ? "active" : ""}><input type="radio" name="type" value="INTERNAL" checked={type === "INTERNAL"} onChange={() => setType("INTERNAL")} /><ArrowRight size={18} /><span><b>内部转账</b><em>从常用银行账户中选择</em></span></label></div></div>
       <div className="form-section"><h3>通用信息</h3><div className="form-grid">
         <label><span>付款日期 <i>*</i></span><div className="input-wrap"><CalendarDays size={17} /><input required name="paymentDate" type="date" defaultValue={payment?.paymentDate ?? todayISODate()} /></div></label>
         <label><span>付款金额 <i>*</i></span><div className="input-wrap"><CircleDollarSign size={17} /><input required name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" defaultValue={payment?.amount} /></div></label>
-        {type === "EXTERNAL" ? <label className="full"><span>付款账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><input required name="sourceAccountName" defaultValue={sourceAccountName} placeholder="自由填写付款账户名称或标识" /></div><small className="field-help">无需预先维护账户，也不使用下拉框。</small></label> : <label className="full"><span>转出账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><select required name="accountId" value={sourceAccountId} onChange={(event) => { const nextId = Number(event.target.value); setSourceAccountId(nextId); if (transferTargetId === nextId) setTransferTargetId(""); }}><option value="" disabled>选择平台银行账户</option><optgroup label="常用银行账户">{activeAccounts.map((account) => <option key={account.id} value={account.id}>{account.name} · {account.bank} · {maskAccount(account.accountNo)}</option>)}</optgroup></select><ChevronDown size={15} /></div><small className="field-help">内部转账需要关联平台维护的账户。</small></label>}
+        <label className="full"><span>转出账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><select required name="accountId" value={sourceAccountId} onChange={(event) => { const nextId = Number(event.target.value); setSourceAccountId(nextId); if (transferTargetId === nextId) setTransferTargetId(""); }}><option value="" disabled>选择平台银行账户</option>{sourceMissing && sourceAccountId !== "" && <option value={sourceAccountId}>{missingSource ? accountOptionLabel(missingSource) : `${payment?.sourceAccountName || `账户 #${sourceAccountId}`} · 当前记录`}</option>}<optgroup label="常用银行账户">{selectableAccounts.map((account) => <option key={account.id} value={account.id}>{accountOptionLabel(account)}</option>)}</optgroup></select><ChevronDown size={15} /></div><small className="field-help">{type === "EXTERNAL" ? "对外付款也从平台维护的账户中选择转出账户。" : "内部转账需要关联平台维护的账户。"}</small></label>
         <label className="full"><span>付款用途 <i>*</i></span><div className="input-wrap align-start"><FileText size={17} /><textarea required name="purpose" rows={2} placeholder="简要说明这笔付款的业务用途" defaultValue={payment?.purpose} /></div></label>
         {mode === "edit-payment" && <label className="full"><span>流程状态 <i>*</i></span><div className="input-wrap"><RotateCcw size={17} /><select required name="status" defaultValue={payment?.status}>{statusOrder.map((status) => <option key={status} value={status}>{statusMeta[status].label}</option>)}</select><ChevronDown size={15} /></div><small className="field-help">可直接切换到任意状态，修改会写入操作记录。</small></label>}
       </div></div>
@@ -1165,7 +1397,7 @@ function PaymentForm({ formRef, mode, payment, accounts, onDirtyChange, onSubmit
         <label className="full"><span>收款方名称 <i>*</i></span><div className="input-wrap"><Building2 size={17} /><input required name="payeeName" placeholder="请输入完整企业或个人名称" defaultValue={payment?.payeeName} /></div></label>
         <label><span>收款银行 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><input required name="payeeBank" placeholder="银行及开户支行" defaultValue={payment?.payeeBank} /></div></label>
         <label><span>收款账号 <i>*</i></span><div className="input-wrap"><CreditCard size={17} /><input required name="payeeAccount" inputMode="numeric" placeholder="请输入银行账号" defaultValue={payment?.payeeAccount} /></div></label>
-      </div></div> : <div className="form-section account-entry-section"><div className="form-section-heading"><div><h3>内部转入账户</h3><p>从平台维护的常用银行账户中选择。</p></div><span className="entry-mode internal">下拉选择</span></div><label><span>转入账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><select required name="transferInAccountId" value={transferTargetId} onChange={(event) => setTransferTargetId(Number(event.target.value))}><option value="" disabled>{sourceAccountId ? "选择转入账户" : "请先选择转出账户"}</option><optgroup label="常用银行账户">{internalTargetAccounts.map((account) => <option key={account.id} value={account.id}>{account.name} · {account.bank} · {maskAccount(account.accountNo)}</option>)}</optgroup></select><ChevronDown size={15} /></div><small className="field-help">已自动排除当前转出账户。</small></label></div>}
+      </div></div> : <div className="form-section account-entry-section"><div className="form-section-heading"><div><h3>内部转入账户</h3><p>从平台维护的常用银行账户中选择；重开本单时会保留已选对方账户。</p></div><span className="entry-mode internal">下拉选择</span></div><label><span>转入账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><select required name="transferInAccountId" value={transferTargetId} onChange={(event) => setTransferTargetId(Number(event.target.value))}><option value="" disabled>{sourceAccountId ? "选择转入账户" : "请先选择转出账户"}</option>{targetMissing && transferTargetId !== "" && <option value={transferTargetId}>{missingTarget ? accountOptionLabel(missingTarget) : `账户 #${transferTargetId} · 当前记录`}</option>}<optgroup label="常用银行账户">{internalTargetAccounts.map((account) => <option key={account.id} value={account.id}>{accountOptionLabel(account)}</option>)}</optgroup></select><ChevronDown size={15} /></div><small className="field-help">已自动排除当前转出账户；已保存的对方账户始终可见。</small></label></div>}
       <div className="form-section"><label><span>备注</span><div className="input-wrap align-start"><Pencil size={17} /><textarea name="note" rows={3} placeholder="选填，可补充付款要求或注意事项" defaultValue={payment?.note} /></div></label></div>
       <div className="security-note"><ShieldCheck size={18} /><span><b>信息安全</b><em>请勿填写网银密码、U 盾密码或短信验证码。</em></span></div>
     </div>

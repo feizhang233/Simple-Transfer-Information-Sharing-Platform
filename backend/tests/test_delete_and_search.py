@@ -87,6 +87,21 @@ class DeleteDraftAndSearchTests(unittest.TestCase):
             )).unique())
             self.assertEqual(len(empty_keyword), 2)
 
+
+    def test_pending_status_filter_excludes_completed_payments(self) -> None:
+        with Session(self.engine) as db:
+            self._payment(db, business_no="PAY-20260201-0001", status="DRAFT")
+            self._payment(db, business_no="PAY-20260201-0002", status="WAITING_TRANSFER")
+            self._payment(db, business_no="PAY-20260201-0003", status="COMPLETED")
+            db.commit()
+
+            pending = list(db.scalars(filtered_payment_query(
+                status="PENDING", payment_type=None, account_id=None, payee=None, company=None,
+                date_from=None, date_to=None, created_from=None, created_to=None, keyword=None,
+            )).unique())
+
+            self.assertEqual({payment.business_no for payment in pending}, {"PAY-20260201-0001", "PAY-20260201-0002"})
+
     def test_delete_draft_succeeds_for_ready_user(self) -> None:
         with Session(self.engine) as db:
             user = self._user(db, role=ROLE_ORDER_CREATOR)
