@@ -301,9 +301,11 @@ td > b { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 1
 .current-task > span { display: grid; gap: 4px; }
 .current-task b { font-size: 13px; }
 .current-task em { color: #7c7287; font-size: 12px; font-style: normal; }
-.section-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .section-title h3, .form-section h3 { margin: 0; font-size: 15px; }
+.section-title-meta { display: inline-flex; align-items: center; gap: 12px; }
 .section-title button { display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent; color: var(--primary); font-size: 13px; font-weight: 700; }
+.section-title button:hover { color: var(--primary-dark); }
 .file-count { color: #8c8591; font-size: 12px; }
 .amount-hero { position: relative; display: grid; gap: 4px; padding: 16px; margin-bottom: 14px; background: linear-gradient(115deg, #f3eefb, #faf8fd); border: 1px solid #e7ddf4; border-radius: 11px; overflow: hidden; }
 .amount-hero::after { content: ""; position: absolute; width: 80px; height: 80px; right: -25px; top: -25px; border-radius: 50%; border: 17px solid rgba(103,80,164,.06); }

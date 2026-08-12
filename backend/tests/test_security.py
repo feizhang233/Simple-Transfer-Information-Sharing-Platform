@@ -12,6 +12,7 @@ from app.security import (
     is_feizhang_user,
     verify_password,
 )
+from app.main import can_confirm_transfer
 
 
 class SecurityTests(unittest.TestCase):
@@ -41,6 +42,19 @@ class SecurityTests(unittest.TestCase):
         self.assertTrue(can_edit_payment_record(other, "WAITING_TRANSFER"))
         self.assertFalse(can_edit_payment_record(other, "COMPLETED"))
         self.assertTrue(can_edit_payment_record(feizhang, "COMPLETED"))
+
+    def test_dabo_can_confirm_transfer(self) -> None:
+        dabo = SimpleNamespace(role=ROLE_ORDER_CREATOR, name="大博")
+        reviewer = SimpleNamespace(role=ROLE_REVIEWER, name="琪语")
+        admin = SimpleNamespace(role=ROLE_ADMIN, name="FEIZHANG")
+        payment = SimpleNamespace(account=SimpleNamespace(transfer_keeper="大博"), account_id=1)
+        self.assertTrue(can_confirm_transfer(dabo, payment, db=None))  # type: ignore[arg-type]
+        self.assertTrue(can_confirm_transfer(admin, payment, db=None))  # type: ignore[arg-type]
+        # 审核人不是订单创建人角色，且名字不是转账盾保管人 → 不可确认
+        self.assertFalse(can_confirm_transfer(reviewer, payment, db=None))  # type: ignore[arg-type]
+        # 转账盾保管人即使角色不是 ORDER_CREATOR 也可确认
+        keeper = SimpleNamespace(role=ROLE_DRAFTER, name="大博")
+        self.assertTrue(can_confirm_transfer(keeper, payment, db=None))  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

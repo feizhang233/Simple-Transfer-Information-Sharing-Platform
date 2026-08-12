@@ -1,5 +1,5 @@
 import unittest
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from pydantic import ValidationError
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.database import Base
 from app.main import complete_payment, update_payment
 from app.models import OperationLog, Payment, User
-from app.schemas import CompleteAction, PaymentCreate, PaymentUpdate
+from app.schemas import CompleteAction, PaymentCreate, PaymentOut, PaymentUpdate, ReceiptOut
 from app.security import ROLE_DRAFTER
 
 
@@ -90,6 +90,40 @@ class PaymentFlexibilityTests(unittest.TestCase):
             self.assertEqual(completed.status, "COMPLETED")
             log = db.scalar(select(OperationLog).where(OperationLog.payment_id == payment.id).order_by(OperationLog.id.desc()))
             self.assertEqual(log.content, "跳过 PDF 回单并完成付款")
+
+    def test_payment_out_hides_soft_deleted_receipts(self) -> None:
+        now = datetime.now()
+        payload = PaymentOut(
+            id=1,
+            business_no="PAY-1",
+            payment_type="EXTERNAL",
+            payment_date=date(2025, 2, 1),
+            account_id=1,
+            transfer_in_account_id=None,
+            source_account_name="账户A",
+            amount=Decimal("1.00"),
+            purpose="测试",
+            note=None,
+            created_by="成员",
+            payee_name="收款方",
+            payee_bank="银行",
+            payee_account="1234",
+            status="WAITING_PDF",
+            current_handler="成员",
+            actual_transfer_date=None,
+            transferrer=None,
+            authorization_time=None,
+            authorizer=None,
+            completed_at=None,
+            created_at=now,
+            updated_at=now,
+            receipts=[
+                ReceiptOut(id=1, original_filename="keep.pdf", size_bytes=100, uploaded_by="成员", uploaded_at=now, deleted=False, deleted_by=None, deleted_at=None),
+                ReceiptOut(id=2, original_filename="gone.pdf", size_bytes=100, uploaded_by="成员", uploaded_at=now, deleted=True, deleted_by="成员", deleted_at=now),
+            ],
+            logs=[],
+        )
+        self.assertEqual([receipt.id for receipt in payload.receipts], [1])
 
 
 if __name__ == "__main__":

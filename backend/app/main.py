@@ -37,7 +37,7 @@ from .schemas import (
     UserOut,
     WorkflowAction,
 )
-from .seed import sync_users
+from .seed import ensure_transfer_user, sync_users
 from .security import (
     CurrentUser,
     ROLE_ADMIN,
@@ -48,6 +48,7 @@ from .security import (
     can_edit_payment_record,
     create_session,
     hash_password,
+    has_role,
     require_roles,
     revoke_user_sessions,
     verify_password,
@@ -74,6 +75,7 @@ def startup() -> None:
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         sync_users(db, settings.initial_user_password)
+        ensure_transfer_user(db)
 
 
 @app.get("/api/health")
@@ -125,6 +127,32 @@ def user_name_for_role(db: Session, role: str) -> str:
         return user.name
     admin = db.scalar(select(User).where(User.role == ROLE_ADMIN, User.active.is_(True)).order_by(User.id))
     return admin.name if admin else "待分配"
+
+
+def transfer_handler_name(db: Session, payment: Payment) -> str:
+    """待转账处理人：优先付款账户的转账盾保管人（生产中为大博），否则订单创建人角色。"""
+    account = payment.account
+    if account is None and payment.account_id:
+        account = db.get(BankAccount, payment.account_id)
+    keeper_name = (account.transfer_keeper if account else None) or ""
+    keeper_name = keeper_name.strip()
+    if keeper_name:
+        keeper = db.scalar(select(User).where(User.name == keeper_name, User.active.is_(True)))
+        if keeper:
+            return keeper.name
+        return keeper_name
+    return user_name_for_role(db, ROLE_ORDER_CREATOR)
+
+
+def can_confirm_transfer(user: User, payment: Payment, db: Session | None = None) -> bool:
+    """确认转账：管理员、订单创建人角色（大博），或账户转账盾保管人。"""
+    if has_role(user, ROLE_ORDER_CREATOR):
+        return True
+    account = getattr(payment, "account", None)
+    if account is None and db is not None and getattr(payment, "account_id", None):
+        account = db.get(BankAccount, payment.account_id)
+    keeper = (getattr(account, "transfer_keeper", None) if account else None) or ""
+    return bool(str(keeper).strip() and user.name == str(keeper).strip())
 
 
 @app.post("/api/auth/login", response_model=SessionOut)
@@ -339,7 +367,7 @@ def create_payment(payload: PaymentCreate, current_user: ReadyUser, db: Session 
         **payload.model_dump(),
         created_by=current_user.name,
         status="DRAFT",
-        current_handler=user_name_for_role(db, ROLE_ORDER_CREATOR),
+        current_handler=current_user.name,
     )
     db.add(payment)
     db.flush()
@@ -366,8 +394,18 @@ def update_payment(payment_id: int, payload: PaymentUpdate, current_user: ReadyU
         setattr(payment, key, value)
     if payload.status and payload.status != previous:
         payment.status = payload.status
-        payment.current_handler = "—" if payload.status == "COMPLETED" else current_user.name
-        payment.completed_at = datetime.now() if payload.status == "COMPLETED" else None
+        if payload.status == "COMPLETED":
+            payment.current_handler = "—"
+            payment.completed_at = datetime.now()
+        elif payload.status == "WAITING_TRANSFER":
+            payment.current_handler = transfer_handler_name(db, payment)
+            payment.completed_at = None
+        elif payload.status == "WAITING_AUTHORIZATION":
+            payment.current_handler = user_name_for_role(db, ROLE_REVIEWER)
+            payment.completed_at = None
+        else:
+            payment.current_handler = current_user.name
+            payment.completed_at = None
     status_note = f"{previous} → {payment.status}" if previous != payment.status else None
     change_notes = "；".join(item for item in (payload.change_note, status_note) if item)
     audit(payment, current_user.name, "UPDATE_PAYMENT", "编辑付款记录", change_notes or None)
@@ -399,7 +437,8 @@ def submit_order(payment_id: int, payload: WorkflowAction, current_user: ReadyUs
     if payment.status != "DRAFT":
         raise HTTPException(409, "只有草稿可以创建订单")
     payment.status = "WAITING_TRANSFER"
-    payment.current_handler = current_user.name
+    # 创建订单后进入待转账：指派给账户转账盾保管人（大博）/ 订单创建人角色。
+    payment.current_handler = transfer_handler_name(db, payment)
     audit(payment, current_user.name, "CREATE_ORDER", "创建付款订单", payload.note)
     db.commit()
     return payment_or_404(db, payment_id)
@@ -410,6 +449,8 @@ def confirm_transfer(payment_id: int, payload: WorkflowAction, current_user: Rea
     payment = payment_or_404(db, payment_id)
     if payment.status != "WAITING_TRANSFER":
         raise HTTPException(409, "当前状态不能确认转账")
+    if not can_confirm_transfer(current_user, payment, db):
+        raise HTTPException(403, "确认转账仅限转账执行人（大博）、订单创建人角色或管理员")
     payment.status = "WAITING_AUTHORIZATION"
     payment.actual_transfer_date = payload.occurred_on or date.today()
     payment.transferrer = current_user.name
@@ -446,7 +487,12 @@ def return_payment(payment_id: int, payload: ReturnAction, current_user: ReadyUs
     if payment.status in ("DRAFT", "COMPLETED"):
         raise HTTPException(409, "当前状态不能退回上一阶段")
     payment.status = previous_status(payment.status)
-    payment.current_handler = user_name_for_role(db, ROLE_DRAFTER if payment.status == "DRAFT" else ROLE_ORDER_CREATOR if payment.status == "WAITING_TRANSFER" else ROLE_REVIEWER)
+    if payment.status == "DRAFT":
+        payment.current_handler = payment.created_by or user_name_for_role(db, ROLE_DRAFTER)
+    elif payment.status == "WAITING_TRANSFER":
+        payment.current_handler = transfer_handler_name(db, payment)
+    else:
+        payment.current_handler = user_name_for_role(db, ROLE_REVIEWER)
     audit(payment, current_user.name, "RETURN", "退回上一处理阶段", payload.reason)
     db.commit()
     return payment_or_404(db, payment_id)
@@ -459,7 +505,16 @@ async def upload_receipt(
     payment = payment_or_404(db, payment_id)
     if payment.payment_type == "INTERNAL":
         raise HTTPException(409, "内部转账无需上传 PDF 回单")
-    if file.content_type != "application/pdf" or not file.filename or not file.filename.lower().endswith(".pdf"):
+    if not can_edit_payment_record(current_user, payment.status):
+        raise HTTPException(403, "已完成的付款仅 FEIZHANG 可以上传附件")
+    if payment.status not in ("WAITING_PDF", "COMPLETED"):
+        raise HTTPException(409, "仅在回单处理阶段或可编辑的已完成记录上可上传 PDF")
+    filename = (file.filename or "").strip()
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(415, "仅支持 PDF 格式（文件名需以 .pdf 结尾）")
+    # 部分浏览器会把 PDF 的 content-type 留空或标成 octet-stream，以文件头为准。
+    content_type = (file.content_type or "").lower()
+    if content_type and content_type not in ("application/pdf", "application/x-pdf", "application/octet-stream"):
         raise HTTPException(415, "仅支持 PDF 格式")
     content = await file.read(settings.max_pdf_size_mb * 1024 * 1024 + 1)
     if len(content) > settings.max_pdf_size_mb * 1024 * 1024:
@@ -469,8 +524,14 @@ async def upload_receipt(
     stored_filename = f"{payment.id}_{uuid.uuid4().hex}.pdf"
     path = settings.upload_dir / stored_filename
     path.write_bytes(content)
-    payment.receipts.append(Receipt(original_filename=Path(file.filename).name, stored_filename=stored_filename, content_type="application/pdf", size_bytes=len(content), uploaded_by=current_user.name))
-    audit(payment, current_user.name, "UPLOAD_PDF", "上传银行 PDF 回单", Path(file.filename).name)
+    payment.receipts.append(Receipt(
+        original_filename=Path(filename).name,
+        stored_filename=stored_filename,
+        content_type="application/pdf",
+        size_bytes=len(content),
+        uploaded_by=current_user.name,
+    ))
+    audit(payment, current_user.name, "UPLOAD_PDF", "上传银行 PDF 回单", Path(filename).name)
     db.commit()
     return payment_or_404(db, payment_id)
 

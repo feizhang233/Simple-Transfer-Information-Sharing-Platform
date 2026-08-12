@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.database import Base
 from app.models import User
 from app.security import ROLE_ADMIN, ROLE_ORDER_CREATOR, ROLE_REVIEWER, verify_password
-from app.seed import ensure_admin_user, sync_users
+from app.seed import ensure_admin_user, ensure_transfer_user, sync_users
 
 
 class SeedTests(unittest.TestCase):
@@ -50,6 +50,24 @@ class SeedTests(unittest.TestCase):
             self.assertFalse(ensure_admin_user(db))
             db.expire_all()
             self.assertEqual(db.scalar(select(User).where(User.name == "FEIZHANG")).role, ROLE_ADMIN)
+
+    def test_ensure_transfer_user_promotes_dabo(self) -> None:
+        with Session(self.engine) as db:
+            user = User(
+                username="user2",
+                name="大博",
+                password_hash="x",
+                role="DRAFTER",
+                must_change_password=False,
+                active=True,
+            )
+            db.add(user)
+            db.commit()
+
+            self.assertTrue(ensure_transfer_user(db))
+            self.assertFalse(ensure_transfer_user(db))
+            db.expire_all()
+            self.assertEqual(db.scalar(select(User).where(User.name == "大博")).role, ROLE_ORDER_CREATOR)
 
 
 if __name__ == "__main__":

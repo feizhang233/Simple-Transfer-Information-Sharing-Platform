@@ -166,6 +166,14 @@ function canEditPaymentRecord(user: AppUser | null, payment: Payment | undefined
   return isFeizhangUser(user);
 }
 
+/** 确认转账：管理员、订单创建人角色（大博），或该付款账户的转账盾保管人。 */
+function canConfirmTransfer(user: AppUser | null, payment: Payment | undefined | null, accounts: Account[]) {
+  if (!canEditPayments(user) || !payment) return false;
+  if (user!.role === "ADMIN" || user!.role === "ORDER_CREATOR") return true;
+  const source = accounts.find((account) => account.id === payment.accountId);
+  return Boolean(source && source.transferKeeper === user!.name);
+}
+
 /** 多关键词模糊匹配：空串视为不过滤；空格分隔的每个词都需命中。 */
 function fuzzyMatch(haystack: string, query: string) {
   const normalized = haystack.toLowerCase();
@@ -192,7 +200,23 @@ function apiAccount(item: Record<string, unknown>): Account {
   };
 }
 
+function isPdfFile(file: File) {
+  const type = (file.type || "").toLowerCase();
+  return type === "application/pdf" || type === "application/x-pdf" || file.name.toLowerCase().endsWith(".pdf");
+}
+
 function apiPayment(item: Record<string, unknown>): Payment {
+  const rawReceipts = Array.isArray(item.receipts) ? item.receipts as Record<string, unknown>[] : [];
+  // 软删除的回单不展示，避免“删除后仍在列表、无法再操作”的假死状态。
+  const receipts = rawReceipts
+    .filter((receipt) => !receipt.deleted)
+    .map((receipt) => ({
+      id: Number(receipt.id),
+      filename: String(receipt.original_filename),
+      uploadedAt: String(receipt.uploaded_at).replace("T", " "),
+      uploadedBy: String(receipt.uploaded_by),
+      size: `${Math.max(1, Math.round(Number(receipt.size_bytes) / 1024))} KB`,
+    }));
   return {
     id: Number(item.id), businessNo: String(item.business_no), type: item.payment_type as PaymentType, paymentDate: String(item.payment_date),
     accountId: item.account_id ? Number(item.account_id) : undefined, transferInAccountId: item.transfer_in_account_id ? Number(item.transfer_in_account_id) : undefined,
@@ -203,7 +227,7 @@ function apiPayment(item: Record<string, unknown>): Payment {
     actualTransferDate: item.actual_transfer_date ? String(item.actual_transfer_date) : undefined, transferrer: item.transferrer ? String(item.transferrer) : undefined,
     authorizationTime: item.authorization_time ? String(item.authorization_time).replace("T", " ") : undefined, authorizer: item.authorizer ? String(item.authorizer) : undefined,
     completedAt: item.completed_at ? String(item.completed_at).replace("T", " ") : undefined,
-    receipts: Array.isArray(item.receipts) ? item.receipts.map((receipt) => ({ id: Number(receipt.id), filename: String(receipt.original_filename), uploadedAt: String(receipt.uploaded_at).replace("T", " "), uploadedBy: String(receipt.uploaded_by), size: `${Math.max(1, Math.round(Number(receipt.size_bytes) / 1024))} KB` })) : [],
+    receipts,
     logs: Array.isArray(item.logs) ? item.logs.map((log) => ({ action: String(log.content), operator: String(log.operator), at: String(log.created_at).replace("T", " "), note: log.note ? String(log.note) : undefined })) : [],
   };
 }
@@ -393,6 +417,38 @@ export default function Home() {
     setSelectedId((current) => (current && nextPayments.some((item) => item.id === current) ? current : 0));
   }
 
+  const formDirtyRef = useRef(formDirty);
+  const actionRef = useRef(action);
+  const drawerModeRef = useRef(drawerMode);
+  const authTokenRef = useRef(authToken);
+  formDirtyRef.current = formDirty;
+  actionRef.current = action;
+  drawerModeRef.current = drawerMode;
+  authTokenRef.current = authToken;
+
+  function notifyWorkspaceChanged() {
+    try {
+      const channel = new BroadcastChannel("kuanxu_workspace_sync");
+      channel.postMessage({ type: "refresh", at: Date.now() });
+      channel.close();
+    } catch {
+      // BroadcastChannel 不可用时忽略，轮询仍会兜底。
+    }
+  }
+
+  async function silentRefreshWorkspace() {
+    const token = authTokenRef.current;
+    if (!token) return;
+    // 编辑表单或流程弹窗打开时跳过，避免覆盖未保存输入。
+    if (formDirtyRef.current || actionRef.current) return;
+    if (drawerModeRef.current === "new-payment" || drawerModeRef.current === "edit-payment") return;
+    try {
+      await loadWorkspace(token);
+    } catch {
+      // 网络抖动时静默失败，下一轮轮询会重试。
+    }
+  }
+
   useEffect(() => {
     if (!notificationStorageKey) {
       setReadNotificationIds(new Set());
@@ -414,6 +470,41 @@ export default function Home() {
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [notificationOpen]);
+
+  // 跨标签 / 多用户实时性：轮询 + 页面可见时刷新 + 同浏览器 BroadcastChannel。
+  useEffect(() => {
+    if (!authToken || !currentUser) return;
+    const pollMs = 10_000;
+    const timer = window.setInterval(() => {
+      void silentRefreshWorkspace();
+    }, pollMs);
+
+    function onVisible() {
+      if (document.visibilityState === "visible") void silentRefreshWorkspace();
+    }
+    function onFocus() {
+      void silentRefreshWorkspace();
+    }
+
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel("kuanxu_workspace_sync");
+      channel.onmessage = (event) => {
+        if (event.data?.type === "refresh") void silentRefreshWorkspace();
+      };
+    } catch {
+      channel = null;
+    }
+
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+      channel?.close();
+    };
+  }, [authToken, currentUser?.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -632,14 +723,27 @@ export default function Home() {
     try {
       let response: Record<string, unknown>;
       if (action === "upload") {
-        const file = fileRef.current?.files?.[0];
-        if (!file || file.type !== "application/pdf") {
-          notify("请选择一个 PDF 文件");
+        const files = Array.from(fileRef.current?.files ?? []);
+        if (!files.length) {
+          notify("请选择至少一个 PDF 文件");
           return;
         }
-        const body = new FormData();
-        body.append("file", file);
-        response = await apiRequest(`/payments/${selected.id}/receipts`, authToken, { method: "POST", body });
+        if (files.some((file) => !isPdfFile(file))) {
+          notify("仅支持 PDF 格式文件");
+          return;
+        }
+        let latest: Record<string, unknown> | null = null;
+        for (const file of files) {
+          const body = new FormData();
+          body.append("file", file);
+          latest = await apiRequest<Record<string, unknown>>(`/payments/${selected.id}/receipts`, authToken, { method: "POST", body });
+        }
+        if (!latest) {
+          notify("上传失败");
+          return;
+        }
+        response = latest;
+        if (fileRef.current) fileRef.current.value = "";
       } else {
         const path = {
           submit: "submit-order",
@@ -655,6 +759,7 @@ export default function Home() {
         response = await apiRequest(`/payments/${selected.id}/${path}`, authToken, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       }
       replacePayment(response);
+      notifyWorkspaceChanged();
       notify(action === "upload" ? "PDF 回单已上传" : "付款流程已更新");
       setAction(null);
     } catch (error) {
@@ -714,6 +819,7 @@ export default function Home() {
       const next = apiPayment(response);
       setPayments((items) => drawerMode === "edit-payment" ? items.map((item) => item.id === next.id ? next : item) : [next, ...items]);
       setSelectedId(next.id);
+      notifyWorkspaceChanged();
       notify(drawerMode === "edit-payment" ? "付款记录已更新" : "付款草稿已创建");
       setFormDirty(false);
       const afterSave = pendingAfterSaveRef.current;
@@ -749,6 +855,7 @@ export default function Home() {
       setSelectedId(0);
       setDrawerMode("detail");
       setFormDirty(false);
+      notifyWorkspaceChanged();
       notify("草稿已删除");
     } catch (error) {
       notify(error instanceof Error ? error.message : "删除草稿失败");
@@ -769,6 +876,7 @@ export default function Home() {
         : await apiRequest<Record<string, unknown>>("/accounts", authToken, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
       const next = apiAccount(response);
       setAccounts((items) => drawerMode === "edit-account" ? items.map((item) => item.id === next.id ? next : item) : [...items, next]);
+      notifyWorkspaceChanged();
       notify(drawerMode === "edit-account" ? "账户信息已更新" : "银行账户已新增");
       setDrawerMode("detail");
       setAccountEditingId(null);
@@ -788,6 +896,7 @@ export default function Home() {
       });
       const next = apiAccount(response);
       setAccounts((items) => items.map((item) => item.id === id ? next : item));
+      notifyWorkspaceChanged();
       notify(next.active ? "账户已启用" : "账户已停用");
     } catch (error) {
       notify(error instanceof Error ? error.message : "更新账户失败");
@@ -796,12 +905,25 @@ export default function Home() {
 
   async function deleteReceipt(receiptId: number) {
     if (!selected || !authToken) return;
+    if (!canEditPaymentRecord(currentUser, selected)) {
+      notify(selected.status === "COMPLETED" ? "已完成的付款仅 FEIZHANG 可以删除附件" : "没有删除附件权限");
+      return;
+    }
+    const target = selected.receipts.find((item) => item.id === receiptId);
+    if (!target) {
+      notify("附件不存在或已删除，正在刷新…");
+      void silentRefreshWorkspace();
+      return;
+    }
+    if (!window.confirm(`确定删除附件「${target.filename}」吗？删除后可在操作记录中查看痕迹。`)) return;
     try {
       const response = await apiRequest<Record<string, unknown>>(`/payments/${selected.id}/receipts/${receiptId}`, authToken, { method: "DELETE" });
       replacePayment(response);
+      notifyWorkspaceChanged();
       notify("PDF 已删除，删除记录已保留");
     } catch (error) {
       notify(error instanceof Error ? error.message : "删除 PDF 失败");
+      void silentRefreshWorkspace();
     }
   }
 
@@ -1106,6 +1228,7 @@ export default function Home() {
                       payment={selected}
                       accounts={accounts}
                       canEdit={canEditPaymentRecord(currentUser, selected)}
+                      canConfirmTransfer={canConfirmTransfer(currentUser, selected, accounts)}
                       canDeleteDraft={canEdit && selected.status === "DRAFT"}
                       onClose={requestCloseDrawer}
                       onEdit={openEditPayment}
@@ -1285,7 +1408,7 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, canCreate,
   </section>;
 }
 
-function PaymentDetail({ payment, accounts, canEdit, canDeleteDraft, onClose, onEdit, onDeleteDraft, onAction, onDeleteReceipt, onPreview, onDownload }: { payment: Payment; accounts: Account[]; canEdit: boolean; canDeleteDraft: boolean; onClose: () => void; onEdit: () => void; onDeleteDraft: () => void; onAction: (action: ActionType) => void; onDeleteReceipt: (id: number) => void; onPreview: (receipt: Receipt) => void; onDownload: (receipt: Receipt) => void }) {
+function PaymentDetail({ payment, accounts, canEdit, canConfirmTransfer, canDeleteDraft, onClose, onEdit, onDeleteDraft, onAction, onDeleteReceipt, onPreview, onDownload }: { payment: Payment; accounts: Account[]; canEdit: boolean; canConfirmTransfer: boolean; canDeleteDraft: boolean; onClose: () => void; onEdit: () => void; onDeleteDraft: () => void; onAction: (action: ActionType) => void; onDeleteReceipt: (id: number) => void; onPreview: (receipt: Receipt) => void; onDownload: (receipt: Receipt) => void }) {
   const accountMap = new Map(accounts.map((account) => [account.id, account]));
   const linkedSourceAccount = accountMap.get(payment.accountId ?? 0);
   const recipientAccount = accountMap.get(payment.transferInAccountId ?? 0);
@@ -1341,8 +1464,44 @@ function PaymentDetail({ payment, accounts, canEdit, canDeleteDraft, onClose, on
         <div className="section-title"><h3>银行回单</h3><span className="file-count">无需上传</span></div>
         <div className="empty-file"><ShieldCheck size={21} /><span><b>内部转账无需 PDF 回单</b><em>授权确认后系统将直接完成本笔转账</em></span></div>
       </section> : <section className="detail-section">
-        <div className="section-title"><h3>银行回单</h3><span className="file-count">{payment.receipts.length} 个文件</span></div>
-        {payment.receipts.length > 0 ? <div className="file-list">{payment.receipts.map((file) => <div key={file.id} className="file-item"><span className="pdf-icon">PDF</span><span><b>{file.filename}</b><em>{file.size} · {file.uploadedBy} 上传于 {file.uploadedAt}</em></span><button aria-label="预览" onClick={() => onPreview(file)}><Eye size={16} /></button><button aria-label="下载" onClick={() => onDownload(file)}><Download size={16} /></button>{canEdit && <button aria-label="删除" onClick={() => onDeleteReceipt(file.id)}><Trash2 size={16} /></button>}</div>)}</div> : <div className="empty-file"><Paperclip size={21} /><span><b>{payment.status === "COMPLETED" ? "本记录未附 PDF" : "尚未上传银行回单"}</b><em>{payment.status === "WAITING_PDF" ? "可以上传 PDF，也可以直接选择跳过并完成" : payment.status === "COMPLETED" ? "PDF 为可选附件，未上传不影响完成状态" : "PDF 为可选附件，可在回单阶段上传或跳过"}</em></span></div>}
+        <div className="section-title">
+          <h3>银行回单</h3>
+          <div className="section-title-meta">
+            <span className="file-count">{payment.receipts.length} 个文件</span>
+            {canEdit && (payment.status === "WAITING_PDF" || payment.status === "COMPLETED") && (
+              <button type="button" onClick={() => onAction("upload")}><Upload size={15} />上传</button>
+            )}
+          </div>
+        </div>
+        {payment.receipts.length > 0 ? (
+          <div className="file-list">
+            {payment.receipts.map((file) => (
+              <div key={file.id} className="file-item">
+                <span className="pdf-icon">PDF</span>
+                <span><b>{file.filename}</b><em>{file.size} · {file.uploadedBy} 上传于 {file.uploadedAt}</em></span>
+                <button type="button" aria-label="预览" onClick={() => onPreview(file)}><Eye size={16} /></button>
+                <button type="button" aria-label="下载" onClick={() => onDownload(file)}><Download size={16} /></button>
+                {canEdit && (payment.status === "WAITING_PDF" || payment.status === "COMPLETED") && (
+                  <button type="button" aria-label="删除" onClick={() => onDeleteReceipt(file.id)}><Trash2 size={16} /></button>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-file">
+            <Paperclip size={21} />
+            <span>
+              <b>{payment.status === "COMPLETED" ? "本记录未附 PDF" : "尚未上传银行回单"}</b>
+              <em>
+                {payment.status === "WAITING_PDF"
+                  ? "可以上传 PDF，也可以直接选择跳过并完成"
+                  : payment.status === "COMPLETED"
+                    ? "有编辑权限时可补充或删除 PDF 附件"
+                    : "PDF 为可选附件，可在回单阶段上传或跳过"}
+              </em>
+            </span>
+          </div>
+        )}
       </section>}
 
       <section className="detail-section log-section">
@@ -1352,10 +1511,11 @@ function PaymentDetail({ payment, accounts, canEdit, canDeleteDraft, onClose, on
     </div>
     <div className="panel-actions">
       {payment.status === "DRAFT" && <button className="button primary grow" onClick={() => onAction("submit")}><ArrowRight size={18} />创建订单</button>}
-      {payment.status === "WAITING_TRANSFER" && <button className="button primary grow" onClick={() => onAction("transfer")}><ArrowUpRight size={18} />确认转账</button>}
+      {payment.status === "WAITING_TRANSFER" && canConfirmTransfer && <button className="button primary grow" onClick={() => onAction("transfer")}><ArrowUpRight size={18} />确认转账</button>}
       {payment.status === "WAITING_AUTHORIZATION" && <button className="button primary grow" onClick={() => onAction("authorize")}><ShieldCheck size={18} />{payment.type === "INTERNAL" ? "确认授权并完成" : "确认授权"}</button>}
       {payment.type === "EXTERNAL" && payment.status === "WAITING_PDF" && <button className="button secondary grow" onClick={() => onAction("upload")}><Upload size={18} />上传 PDF</button>}
       {payment.type === "EXTERNAL" && payment.status === "WAITING_PDF" && <button className="button primary grow" onClick={() => onAction("complete")}><CheckCircle2 size={18} />{payment.receipts.length ? "确认完成" : "跳过 PDF 并完成"}</button>}
+      {payment.type === "EXTERNAL" && payment.status === "COMPLETED" && canEdit && <button className="button secondary grow" onClick={() => onAction("upload")}><Upload size={18} />补充 PDF</button>}
       {payment.status === "COMPLETED" && canEdit && <button className="button secondary grow" onClick={() => onAction("uncomplete")}><RotateCcw size={17} />取消完成</button>}
       {payment.status !== "DRAFT" && payment.status !== "COMPLETED" && <button className="button secondary" onClick={() => onAction("return")}><ArrowLeft size={17} />退回</button>}
       {canDeleteDraft && <button className="button danger-outline" onClick={onDeleteDraft}><Trash2 size={17} />删除草稿</button>}
@@ -1540,7 +1700,7 @@ function ActionDialog({ action, payment, onClose, onSubmit, fileRef }: { action:
       <span className={`dialog-icon ${config.danger ? "danger" : ""}`}><Icon size={23} /></span>
       <h2>{config.title}</h2><p>{config.description}</p>
       <div className="dialog-payment"><span>{payment.businessNo}</span><b>{money.format(payment.amount)}</b></div>
-      {action === "upload" ? <label className="upload-box"><input ref={fileRef} type="file" accept="application/pdf,.pdf" required /><Upload size={24} /><span><b>选择 PDF 文件</b><em>仅支持 PDF 格式，可上传多份回单</em></span></label> : (action === "transfer" || action === "authorize") && <div className="dialog-fields"><label><span>{action === "transfer" ? "实际转账日期" : "授权日期"}</span><input name="date" type="date" required defaultValue={new Date().toISOString().slice(0, 10)} /></label></div>}
+      {action === "upload" ? <label className="upload-box"><input ref={fileRef} type="file" accept="application/pdf,.pdf,application/x-pdf" multiple required /><Upload size={24} /><span><b>选择 PDF 文件</b><em>仅支持 PDF；可一次多选，上传后可在详情中删除或继续补充</em></span></label> : (action === "transfer" || action === "authorize") && <div className="dialog-fields"><label><span>{action === "transfer" ? "实际转账日期" : "授权日期"}</span><input name="date" type="date" required defaultValue={new Date().toISOString().slice(0, 10)} /></label></div>}
       <label className="dialog-note"><span>{action === "return" || action === "uncomplete" ? "原因（必填）" : "处理备注（选填）"}</span><textarea name="note" required={action === "return" || action === "uncomplete"} rows={3} placeholder={action === "return" || action === "uncomplete" ? "请填写具体原因" : "补充本次处理说明"} /></label>
       <div className="dialog-actions"><button type="button" className="button secondary" onClick={onClose}>取消</button><button type="submit" className={`button ${config.danger ? "danger-button" : "primary"}`}>{config.submit}</button></div>
     </form>

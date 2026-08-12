@@ -123,6 +123,12 @@ class PaymentOut(ORMModel):
     receipts: list[ReceiptOut] = []
     logs: list[OperationLogOut] = []
 
+    @model_validator(mode="after")
+    def hide_soft_deleted_receipts(self):
+        """API 对外只返回未删除回单，避免前端把软删除文件当成仍可操作。"""
+        self.receipts = [receipt for receipt in self.receipts if not receipt.deleted]
+        return self
+
 
 class WorkflowAction(BaseModel):
     occurred_on: date | None = None

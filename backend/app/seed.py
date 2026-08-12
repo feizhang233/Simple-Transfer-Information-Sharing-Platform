@@ -16,15 +16,20 @@ ADMIN_IDENTITIES = {
     "names": ("FEIZHANG", "财务录入"),
 }
 
+# 确认转账执行人：生产显示名为「大博」，对应订单创建人角色
+TRANSFER_IDENTITIES = {
+    "usernames": ("user2",),
+    "names": ("大博", "付款执行"),
+}
 
-def ensure_admin_user(db: Session) -> bool:
-    """将指定账号提升为管理员，拥有全部权限（幂等）。"""
+
+def _promote_users(db: Session, identities: dict[str, tuple[str, ...]], role: str) -> bool:
     users = list(
         db.scalars(
             select(User).where(
                 or_(
-                    User.username.in_(ADMIN_IDENTITIES["usernames"]),
-                    User.name.in_(ADMIN_IDENTITIES["names"]),
+                    User.username.in_(identities["usernames"]),
+                    User.name.in_(identities["names"]),
                 )
             )
         )
@@ -33,8 +38,8 @@ def ensure_admin_user(db: Session) -> bool:
         return False
     changed = False
     for user in users:
-        if user.role != ROLE_ADMIN:
-            user.role = ROLE_ADMIN
+        if user.role != role:
+            user.role = role
             changed = True
         if not user.active:
             user.active = True
@@ -44,10 +49,21 @@ def ensure_admin_user(db: Session) -> bool:
     return changed
 
 
+def ensure_admin_user(db: Session) -> bool:
+    """将指定账号提升为管理员，拥有全部权限（幂等）。"""
+    return _promote_users(db, ADMIN_IDENTITIES, ROLE_ADMIN)
+
+
+def ensure_transfer_user(db: Session) -> bool:
+    """确保大博（或 user2 / 付款执行）具备确认转账所需的订单创建人角色（幂等）。"""
+    return _promote_users(db, TRANSFER_IDENTITIES, ROLE_ORDER_CREATOR)
+
+
 def sync_users(db: Session, initial_password: str) -> None:
     """首次启动时创建三个通用角色账号，不写入任何业务数据。"""
     if db.scalar(select(User.id).where(User.username.is_not(None))):
         ensure_admin_user(db)
+        ensure_transfer_user(db)
         return
 
     active_ids: list[int] = []
@@ -76,3 +92,4 @@ def sync_users(db: Session, initial_password: str) -> None:
         user.active = user.id in active_ids
     db.commit()
     ensure_admin_user(db)
+    ensure_transfer_user(db)

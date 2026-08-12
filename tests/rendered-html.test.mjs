@@ -53,6 +53,12 @@ test("keeps login, IAM and database actions wired to the API", async () => {
   assert.match(page, /payment_platform_notifications_read_/);
   assert.match(page, /openNotificationPayment/);
   assert.match(page, /待你处理/);
+  assert.match(page, /canConfirmTransfer/);
+  assert.match(page, /ORDER_CREATOR/);
+  assert.match(page, /isPdfFile|application\/x-pdf/);
+  assert.match(page, /!receipt\.deleted|filter\(\(receipt\) => !receipt\.deleted\)/);
+  assert.match(page, /kuanxu_workspace_sync/);
+  assert.match(page, /silentRefreshWorkspace/);
   assert.match(page, /payment-\$/);
   assert.match(page, /transferInAccountId/);
   assert.match(page, /对方账户始终可见/);
