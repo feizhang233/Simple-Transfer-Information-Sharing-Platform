@@ -36,7 +36,7 @@ import {
   WalletCards,
   X,
 } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 type Page = "dashboard" | "payments" | "accounts";
 type PaymentType = "EXTERNAL" | "INTERNAL";
@@ -49,6 +49,11 @@ type PaymentStatus =
 type DrawerMode = "detail" | "new-payment" | "edit-payment" | "new-account" | "edit-account";
 type ActionType = "submit" | "transfer" | "authorize" | "upload" | "complete" | "return" | "uncomplete" | null;
 type UserRole = "DRAFTER" | "ORDER_CREATOR" | "REVIEWER" | "ADMIN";
+type PendingNav =
+  | { type: "select"; id: number }
+  | { type: "close" }
+  | { type: "new-payment" }
+  | { type: "edit-payment" };
 
 type AppUser = {
   id: number;
@@ -131,6 +136,32 @@ function hasRole(role: UserRole, ...roles: UserRole[]) {
   return role === "ADMIN" || roles.includes(role);
 }
 
+/** 已登录且完成初始密码修改的用户具备付款编辑权限（与后端 ReadyUser 一致）。 */
+function canEditPayments(user: AppUser | null) {
+  return Boolean(user && !user.must_change_password);
+}
+
+/** FEIZHANG 账号：用户名 feizhang 或显示名 FEIZHANG。 */
+function isFeizhangUser(user: AppUser | null) {
+  if (!user) return false;
+  return user.username.trim().toLowerCase() === "feizhang" || user.name.trim().toUpperCase() === "FEIZHANG";
+}
+
+/** 未完成：所有就绪用户可编辑；已完成：仅 FEIZHANG 可编辑。 */
+function canEditPaymentRecord(user: AppUser | null, payment: Payment | undefined | null) {
+  if (!canEditPayments(user) || !payment) return false;
+  if (payment.status !== "COMPLETED") return true;
+  return isFeizhangUser(user);
+}
+
+/** 多关键词模糊匹配：空串视为不过滤；空格分隔的每个词都需命中。 */
+function fuzzyMatch(haystack: string, query: string) {
+  const normalized = haystack.toLowerCase();
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  return tokens.every((token) => normalized.includes(token));
+}
+
 /** 本地时区的当天日期 YYYY-MM-DD（新建付款默认付款日）。 */
 function todayISODate() {
   const now = new Date();
@@ -203,40 +234,93 @@ export default function Home() {
   const [activeStatus, setActiveStatus] = useState<PaymentStatus | "ALL">("ALL");
   const [typeFilter, setTypeFilter] = useState<PaymentType | "ALL">("ALL");
   const [accountFilter, setAccountFilter] = useState<number | "ALL">("ALL");
+  const [searchInput, setSearchInput] = useState("");
+  const [payeeInput, setPayeeInput] = useState("");
+  const [companyInput, setCompanyInput] = useState("");
   const [search, setSearch] = useState("");
   const [payeeFilter, setPayeeFilter] = useState("");
   const [companyFilter, setCompanyFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [selectedId, setSelectedId] = useState<number>(0);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerMode, setDrawerMode] = useState<DrawerMode>("detail");
+  const [formDirty, setFormDirty] = useState(false);
+  const [pendingNav, setPendingNav] = useState<PendingNav | null>(null);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [action, setAction] = useState<ActionType>(null);
   const [toast, setToast] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
   const [accountEditingId, setAccountEditingId] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const databaseFileRef = useRef<HTMLInputElement>(null);
+  const paymentFormRef = useRef<HTMLFormElement>(null);
+  const pendingAfterSaveRef = useRef<PendingNav | null>(null);
 
-  const selected = payments.find((item) => item.id === selectedId) ?? payments[0];
+  const selected = payments.find((item) => item.id === selectedId);
   const accountMap = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts]);
+  const canEdit = canEditPayments(currentUser);
 
   const counts = useMemo(() => Object.fromEntries(statusOrder.map((status) => [status, payments.filter((item) => item.status === status).length])) as Record<PaymentStatus, number>, [payments]);
   const totals = useMemo(() => Object.fromEntries(statusOrder.map((status) => [status, payments.filter((item) => item.status === status).reduce((sum, item) => sum + item.amount, 0)])) as Record<PaymentStatus, number>, [payments]);
 
+  // 文本筛选防抖：输入为空时立即恢复完整列表，有内容时延迟匹配，避免频繁重算。
+  useEffect(() => {
+    const keyword = searchInput.trim();
+    if (!keyword) {
+      setSearch("");
+      return;
+    }
+    const timer = window.setTimeout(() => setSearch(searchInput), 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    const value = payeeInput.trim();
+    if (!value) {
+      setPayeeFilter("");
+      return;
+    }
+    const timer = window.setTimeout(() => setPayeeFilter(payeeInput), 300);
+    return () => window.clearTimeout(timer);
+  }, [payeeInput]);
+
+  useEffect(() => {
+    const value = companyInput.trim();
+    if (!value) {
+      setCompanyFilter("");
+      return;
+    }
+    const timer = window.setTimeout(() => setCompanyFilter(companyInput), 300);
+    return () => window.clearTimeout(timer);
+  }, [companyInput]);
+
   const filteredPayments = useMemo(() => {
-    const keyword = search.trim().toLowerCase();
-    const payee = payeeFilter.trim().toLowerCase();
-    const company = companyFilter.trim().toLowerCase();
     return payments.filter((item) => {
       const recipient = item.type === "EXTERNAL" ? item.payeeName ?? "" : accountMap.get(item.transferInAccountId ?? 0)?.name ?? "";
       const sourceAccount = item.sourceAccountName || accountMap.get(item.accountId ?? 0)?.name || "";
-      const text = `${item.businessNo} ${item.purpose} ${recipient} ${sourceAccount}`.toLowerCase();
+      const text = [
+        item.businessNo,
+        item.purpose,
+        item.note,
+        recipient,
+        sourceAccount,
+        item.payeeName,
+        item.payeeBank,
+        item.payeeAccount,
+        item.createdBy,
+        item.transferrer,
+        item.authorizer,
+        item.currentHandler,
+      ].filter(Boolean).join(" ");
+      const payeeText = [item.payeeName, item.payeeBank, item.payeeAccount, recipient].filter(Boolean).join(" ");
+      const companyText = [recipient, sourceAccount, item.payeeName].filter(Boolean).join(" ");
       return (activeStatus === "ALL" || item.status === activeStatus)
         && (typeFilter === "ALL" || item.type === typeFilter)
         && (accountFilter === "ALL" || item.accountId === accountFilter)
-        && (!keyword || text.includes(keyword))
-        && (!payee || recipient.toLowerCase().includes(payee))
-        && (!company || `${recipient} ${sourceAccount}`.toLowerCase().includes(company))
+        && fuzzyMatch(text, search)
+        && fuzzyMatch(payeeText, payeeFilter)
+        && fuzzyMatch(companyText, companyFilter)
         && (!dateFrom || item.paymentDate >= dateFrom)
         && (!dateTo || item.paymentDate <= dateTo);
     });
@@ -254,7 +338,7 @@ export default function Home() {
     setAccounts(accountList.map(apiAccount));
     const nextPayments = paymentList.map(apiPayment);
     setPayments(nextPayments);
-    setSelectedId((current) => current || nextPayments[0]?.id || 0);
+    setSelectedId((current) => (current && nextPayments.some((item) => item.id === current) ? current : 0));
   }
 
   useEffect(() => {
@@ -284,6 +368,10 @@ export default function Home() {
     setPage(next);
     setActiveStatus(status);
     setDrawerMode("detail");
+    setDrawerOpen(false);
+    setFormDirty(false);
+    setPendingNav(null);
+    setDeleteConfirmOpen(false);
     setMobileNav(false);
   }
 
@@ -293,9 +381,121 @@ export default function Home() {
     setSelectedId(next.id);
   }
 
+  function isPaymentFormOpen() {
+    return drawerOpen && (drawerMode === "new-payment" || drawerMode === "edit-payment");
+  }
+
+  function applyPendingNav(nav: PendingNav) {
+    setFormDirty(false);
+    if (nav.type === "close") {
+      setDrawerOpen(false);
+      setSelectedId(0);
+      setDrawerMode("detail");
+      setDeleteConfirmOpen(false);
+      return;
+    }
+    if (nav.type === "select") {
+      setSelectedId(nav.id);
+      setDrawerMode("detail");
+      setDrawerOpen(true);
+      setDeleteConfirmOpen(false);
+      return;
+    }
+    if (nav.type === "new-payment") {
+      setDrawerMode("new-payment");
+      setDrawerOpen(true);
+      setDeleteConfirmOpen(false);
+      return;
+    }
+    setDrawerMode("edit-payment");
+    setDrawerOpen(true);
+    setDeleteConfirmOpen(false);
+  }
+
+  function requestCloseDrawer() {
+    if (isPaymentFormOpen() && formDirty) {
+      setPendingNav({ type: "close" });
+      return;
+    }
+    // 编辑/新建表单无脏数据时：若有已选订单则回到详情，否则关闭抽屉。
+    if (isPaymentFormOpen() && selectedId && payments.some((item) => item.id === selectedId)) {
+      setDrawerMode("detail");
+      setFormDirty(false);
+      return;
+    }
+    setDrawerOpen(false);
+    setSelectedId(0);
+    setDrawerMode("detail");
+    setFormDirty(false);
+    setDeleteConfirmOpen(false);
+  }
+
+  function openPaymentDetail(id: number) {
+    if (drawerOpen && selectedId === id && drawerMode === "detail") return;
+    if (isPaymentFormOpen() && formDirty) {
+      setPendingNav({ type: "select", id });
+      return;
+    }
+    setSelectedId(id);
+    setDrawerMode("detail");
+    setDrawerOpen(true);
+    setFormDirty(false);
+    setDeleteConfirmOpen(false);
+  }
+
+  function openNewPayment() {
+    if (isPaymentFormOpen() && formDirty) {
+      setPendingNav({ type: "new-payment" });
+      return;
+    }
+    setDrawerMode("new-payment");
+    setDrawerOpen(true);
+    setFormDirty(false);
+    setDeleteConfirmOpen(false);
+  }
+
+  function openEditPayment() {
+    if (!selected) return;
+    if (!canEditPaymentRecord(currentUser, selected)) {
+      notify(selected.status === "COMPLETED" ? "已完成的付款仅 FEIZHANG 可以编辑" : "没有编辑权限");
+      return;
+    }
+    setDrawerMode("edit-payment");
+    setDrawerOpen(true);
+    setFormDirty(false);
+  }
+
+  function handleUnsavedCancel() {
+    setPendingNav(null);
+  }
+
+  function handleUnsavedDiscard() {
+    if (!pendingNav) return;
+    const nav = pendingNav;
+    setPendingNav(null);
+    applyPendingNav(nav);
+  }
+
+  function handleUnsavedSaveAndContinue() {
+    if (!pendingNav) return;
+    const form = paymentFormRef.current;
+    if (!form) return;
+    if (!form.checkValidity()) {
+      form.reportValidity();
+      return;
+    }
+    pendingAfterSaveRef.current = pendingNav;
+    setPendingNav(null);
+    form.requestSubmit();
+  }
+
   async function handleActionSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selected || !action || !authToken) return;
+    if (action === "uncomplete" && !canEditPaymentRecord(currentUser, selected)) {
+      notify("已完成的付款仅 FEIZHANG 可以编辑");
+      return;
+    }
     const form = new FormData(event.currentTarget);
     const date = String(form.get("date") || new Date().toISOString().slice(0, 10));
     const note = String(form.get("note") || "").trim();
@@ -340,13 +540,24 @@ export default function Home() {
   async function handlePaymentSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!authToken) return;
+    if (drawerMode === "edit-payment" && selected && !canEditPaymentRecord(currentUser, selected)) {
+      pendingAfterSaveRef.current = null;
+      notify(selected.status === "COMPLETED" ? "已完成的付款仅 FEIZHANG 可以编辑" : "没有编辑权限");
+      return;
+    }
     const form = new FormData(event.currentTarget);
     const type = String(form.get("type")) as PaymentType;
     const accountId = type === "INTERNAL" ? Number(form.get("accountId")) : undefined;
     const transferInAccountId = Number(form.get("transferInAccountId")) || undefined;
     const amount = Number(form.get("amount"));
-    if (!(amount > 0)) return notify("付款金额必须大于零");
-    if (type === "INTERNAL" && accountId === transferInAccountId) return notify("转出账户和转入账户不能相同");
+    if (!(amount > 0)) {
+      pendingAfterSaveRef.current = null;
+      return notify("付款金额必须大于零");
+    }
+    if (type === "INTERNAL" && accountId === transferInAccountId) {
+      pendingAfterSaveRef.current = null;
+      return notify("转出账户和转入账户不能相同");
+    }
     const data = {
       payment_type: type,
       payment_date: String(form.get("paymentDate")),
@@ -369,9 +580,43 @@ export default function Home() {
       setPayments((items) => drawerMode === "edit-payment" ? items.map((item) => item.id === next.id ? next : item) : [next, ...items]);
       setSelectedId(next.id);
       notify(drawerMode === "edit-payment" ? "付款记录已更新" : "付款草稿已创建");
-      setDrawerMode("detail");
+      setFormDirty(false);
+      const afterSave = pendingAfterSaveRef.current;
+      pendingAfterSaveRef.current = null;
+      if (afterSave) {
+        applyPendingNav(afterSave);
+      } else {
+        setDrawerMode("detail");
+        setDrawerOpen(true);
+      }
     } catch (error) {
+      pendingAfterSaveRef.current = null;
       notify(error instanceof Error ? error.message : "保存失败");
+    }
+  }
+
+  async function deleteDraftPayment() {
+    if (!selected || !authToken) return;
+    if (!canEdit) {
+      notify("没有编辑权限，无法删除草稿");
+      return;
+    }
+    if (selected.status !== "DRAFT") {
+      notify("仅草稿状态的付款记录可以删除");
+      return;
+    }
+    try {
+      await apiRequest<void>(`/payments/${selected.id}`, authToken, { method: "DELETE" });
+      const deletedId = selected.id;
+      setPayments((items) => items.filter((item) => item.id !== deletedId));
+      setDeleteConfirmOpen(false);
+      setDrawerOpen(false);
+      setSelectedId(0);
+      setDrawerMode("detail");
+      setFormDirty(false);
+      notify("草稿已删除");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "删除草稿失败");
     }
   }
 
@@ -598,14 +843,14 @@ export default function Home() {
         </header>
 
         {page === "dashboard" && (
-          <Dashboard currentUser={currentUserName} payments={payments} accounts={accounts} counts={counts} totals={totals} canCreate onNavigate={navigate} onSelect={(id) => { setSelectedId(id); navigate("payments"); }} onCreate={() => { setDrawerMode("new-payment"); setPage("payments"); }} />
+          <Dashboard currentUser={currentUserName} payments={payments} accounts={accounts} counts={counts} totals={totals} canCreate onNavigate={navigate} onSelect={(id) => { setPage("payments"); openPaymentDetail(id); }} onCreate={() => { setPage("payments"); openNewPayment(); }} />
         )}
 
         {page === "payments" && (
           <section className="page payments-page">
             <div className="page-heading">
               <div><span className="eyebrow">PAYMENT CENTER</span><h1>付款管理</h1><p>集中处理付款、授权与银行回单，确保每笔资金流转清晰可追溯。</p></div>
-              <div className="heading-actions"><button className="button secondary" onClick={exportExcel}><Download size={17} />导出 Excel</button><button className="button primary" onClick={() => setDrawerMode("new-payment")}><Plus size={18} />新增付款</button></div>
+              <div className="heading-actions"><button className="button secondary" onClick={exportExcel}><Download size={17} />导出 Excel</button><button className="button primary" onClick={openNewPayment}><Plus size={18} />新增付款</button></div>
             </div>
 
             <div className="status-tabs" role="tablist">
@@ -614,16 +859,16 @@ export default function Home() {
             </div>
 
             <div className="filter-bar">
-              <div className="search-field"><Search size={18} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索业务编号、用途或账户" /></div>
+              <div className="search-field"><Search size={18} /><input value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="模糊搜索编号、客户、公司、备注…" /></div>
               <label className="select-field"><Filter size={16} /><select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as PaymentType | "ALL")}><option value="ALL">全部类型</option><option value="EXTERNAL">对外付款</option><option value="INTERNAL">内部转账</option></select><ChevronDown size={14} /></label>
               <label className="select-field"><Landmark size={16} /><select value={accountFilter} onChange={(event) => setAccountFilter(event.target.value === "ALL" ? "ALL" : Number(event.target.value))}><option value="ALL">全部账户</option>{accounts.filter((account) => account.active).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select><ChevronDown size={14} /></label>
-              <div className="filter-field"><UserRound size={16} /><input value={payeeFilter} onChange={(event) => setPayeeFilter(event.target.value)} placeholder="收款方" /></div>
-              <div className="filter-field company-filter"><Building2 size={16} /><input value={companyFilter} onChange={(event) => setCompanyFilter(event.target.value)} placeholder="公司名称" /></div>
+              <div className="filter-field"><UserRound size={16} /><input value={payeeInput} onChange={(event) => setPayeeInput(event.target.value)} placeholder="收款方" /></div>
+              <div className="filter-field company-filter"><Building2 size={16} /><input value={companyInput} onChange={(event) => setCompanyInput(event.target.value)} placeholder="公司名称" /></div>
               <div className="date-range"><CalendarDays size={16} /><input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} aria-label="开始日期" /><span>—</span><input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} aria-label="结束日期" /></div>
-              {(search || payeeFilter || companyFilter || dateFrom || dateTo || typeFilter !== "ALL" || accountFilter !== "ALL") && <button className="clear-filter" onClick={() => { setSearch(""); setPayeeFilter(""); setCompanyFilter(""); setDateFrom(""); setDateTo(""); setTypeFilter("ALL"); setAccountFilter("ALL"); }}>清除</button>}
+              {(searchInput || payeeInput || companyInput || dateFrom || dateTo || typeFilter !== "ALL" || accountFilter !== "ALL") && <button className="clear-filter" onClick={() => { setSearchInput(""); setPayeeInput(""); setCompanyInput(""); setSearch(""); setPayeeFilter(""); setCompanyFilter(""); setDateFrom(""); setDateTo(""); setTypeFilter("ALL"); setAccountFilter("ALL"); }}>清除</button>}
             </div>
 
-            <div className={`payment-workspace ${drawerMode !== "detail" ? "form-open" : ""}`}>
+            <div className="payment-workspace">
               <div className="records-card">
                 <div className="table-meta"><span>共 <b>{filteredPayments.length}</b> 笔记录</span><span>筛选金额 <b>{money.format(filteredPayments.reduce((sum, item) => sum + item.amount, 0))}</b></span></div>
                 <div className="table-scroll">
@@ -633,7 +878,7 @@ export default function Home() {
                       {filteredPayments.map((item) => {
                         const recipient = item.type === "EXTERNAL" ? item.payeeName : accountMap.get(item.transferInAccountId ?? 0)?.name;
                         const sourceAccount = item.sourceAccountName || accountMap.get(item.accountId ?? 0)?.name || "—";
-                        return <tr key={item.id} className={selectedId === item.id && drawerMode === "detail" ? "selected" : ""} onClick={() => { setSelectedId(item.id); setDrawerMode("detail"); }}>
+                        return <tr key={item.id} className={selectedId === item.id && drawerOpen ? "selected" : ""} onClick={() => openPaymentDetail(item.id)}>
                           <td><b className="business-no">{item.businessNo}</b><span className="subtext">创建于 {item.createdAt.slice(5)}</span></td>
                           <td><span className={`type-badge ${item.type.toLowerCase()}`}>{item.type === "EXTERNAL" ? "对外" : "内部"}</span><span className="date-text">{item.paymentDate}</span></td>
                           <td><b>{sourceAccount}</b><span className="subtext">{item.type === "EXTERNAL" ? "自由填写" : accountMap.get(item.accountId ?? 0)?.bank.split(" · ")[0]}</span></td>
@@ -641,7 +886,7 @@ export default function Home() {
                           <td className="amount-cell"><b>{money.format(item.amount)}</b></td>
                           <td><span className={`status-pill ${item.status.toLowerCase()}`}><i />{statusMeta[item.status].short}</span></td>
                           <td><span className="handler"><span className="avatar tiny">{item.currentHandler === "—" ? <Check size={12} /> : initials(item.currentHandler)}</span>{item.currentHandler}</span></td>
-                          <td><button className="row-menu" aria-label="更多操作"><MoreHorizontal size={18} /></button></td>
+                          <td><button className="row-menu" aria-label="更多操作" onClick={(event) => { event.stopPropagation(); openPaymentDetail(item.id); }}><MoreHorizontal size={18} /></button></td>
                         </tr>;
                       })}
                     </tbody>
@@ -649,12 +894,53 @@ export default function Home() {
                   {filteredPayments.length === 0 && <div className="empty-state"><Search size={28} /><b>没有找到匹配记录</b><span>试试调整筛选条件或关键词</span></div>}
                 </div>
               </div>
-
-              <aside className={`detail-panel ${drawerMode === "new-payment" || drawerMode === "edit-payment" ? "payment-form-drawer" : ""}`}>
-                {drawerMode === "detail" && selected && <PaymentDetail payment={selected} accounts={accounts} onClose={() => setSelectedId(0)} onEdit={() => setDrawerMode("edit-payment")} onAction={setAction} onDeleteReceipt={deleteReceipt} onPreview={(receipt) => previewFile(`/payments/${selected.id}/receipts/${receipt.id}/preview`)} onDownload={(receipt) => downloadFile(`/payments/${selected.id}/receipts/${receipt.id}/download`, receipt.filename)} />}
-                {(drawerMode === "new-payment" || drawerMode === "edit-payment") && <PaymentForm mode={drawerMode} payment={drawerMode === "edit-payment" ? selected : undefined} accounts={accounts} onSubmit={handlePaymentSubmit} onClose={() => setDrawerMode("detail")} />}
-              </aside>
             </div>
+
+            {drawerOpen && (
+              <>
+                <button type="button" className="drawer-scrim" aria-label="关闭详情" onClick={requestCloseDrawer} />
+                <aside className={`detail-panel payment-side-drawer ${drawerMode === "new-payment" || drawerMode === "edit-payment" ? "payment-form-drawer" : ""}`} role="dialog" aria-modal="true">
+                  {drawerMode === "detail" && selected && (
+                    <PaymentDetail
+                      payment={selected}
+                      accounts={accounts}
+                      canEdit={canEditPaymentRecord(currentUser, selected)}
+                      canDeleteDraft={canEdit && selected.status === "DRAFT"}
+                      onClose={requestCloseDrawer}
+                      onEdit={openEditPayment}
+                      onDeleteDraft={() => setDeleteConfirmOpen(true)}
+                      onAction={setAction}
+                      onDeleteReceipt={deleteReceipt}
+                      onPreview={(receipt) => previewFile(`/payments/${selected.id}/receipts/${receipt.id}/preview`)}
+                      onDownload={(receipt) => downloadFile(`/payments/${selected.id}/receipts/${receipt.id}/download`, receipt.filename)}
+                    />
+                  )}
+                  {drawerMode === "new-payment" && (
+                    <PaymentForm
+                      key="new-payment"
+                      formRef={paymentFormRef}
+                      mode={drawerMode}
+                      accounts={accounts}
+                      onDirtyChange={setFormDirty}
+                      onSubmit={handlePaymentSubmit}
+                      onClose={requestCloseDrawer}
+                    />
+                  )}
+                  {drawerMode === "edit-payment" && selected && canEditPaymentRecord(currentUser, selected) && (
+                    <PaymentForm
+                      key={`edit-${selected.id}`}
+                      formRef={paymentFormRef}
+                      mode={drawerMode}
+                      payment={selected}
+                      accounts={accounts}
+                      onDirtyChange={setFormDirty}
+                      onSubmit={handlePaymentSubmit}
+                      onClose={requestCloseDrawer}
+                    />
+                  )}
+                </aside>
+              </>
+            )}
           </section>
         )}
 
@@ -664,6 +950,23 @@ export default function Home() {
       </section>
 
       {action && selected && <ActionDialog action={action} payment={selected} onClose={() => setAction(null)} onSubmit={handleActionSubmit} fileRef={fileRef} />}
+      {pendingNav && (
+        <UnsavedChangesDialog
+          onSave={handleUnsavedSaveAndContinue}
+          onDiscard={handleUnsavedDiscard}
+          onCancel={handleUnsavedCancel}
+        />
+      )}
+      {deleteConfirmOpen && selected && (
+        <ConfirmDialog
+          title="删除付款草稿"
+          description={`确定删除 ${selected.businessNo} 吗？此操作不可恢复。`}
+          confirmLabel="确认删除"
+          danger
+          onCancel={() => setDeleteConfirmOpen(false)}
+          onConfirm={deleteDraftPayment}
+        />
+      )}
       {profileOpen && <ProfileDialog user={currentUser} onClose={() => currentUser.must_change_password ? undefined : setProfileOpen(false)} onSubmit={handleProfileSubmit} onLogout={handleLogout} />}
       {toast && <div className="toast"><CheckCircle2 size={18} />{toast}</div>}
     </main>
@@ -781,7 +1084,7 @@ function Dashboard({ currentUser, payments, accounts, counts, totals, canCreate,
   </section>;
 }
 
-function PaymentDetail({ payment, accounts, onClose, onEdit, onAction, onDeleteReceipt, onPreview, onDownload }: { payment: Payment; accounts: Account[]; onClose: () => void; onEdit: () => void; onAction: (action: ActionType) => void; onDeleteReceipt: (id: number) => void; onPreview: (receipt: Receipt) => void; onDownload: (receipt: Receipt) => void }) {
+function PaymentDetail({ payment, accounts, canEdit, canDeleteDraft, onClose, onEdit, onDeleteDraft, onAction, onDeleteReceipt, onPreview, onDownload }: { payment: Payment; accounts: Account[]; canEdit: boolean; canDeleteDraft: boolean; onClose: () => void; onEdit: () => void; onDeleteDraft: () => void; onAction: (action: ActionType) => void; onDeleteReceipt: (id: number) => void; onPreview: (receipt: Receipt) => void; onDownload: (receipt: Receipt) => void }) {
   const accountMap = new Map(accounts.map((account) => [account.id, account]));
   const linkedSourceAccount = accountMap.get(payment.accountId ?? 0);
   const sourceAccount = payment.sourceAccountName || linkedSourceAccount?.name || "未填写";
@@ -803,7 +1106,7 @@ function PaymentDetail({ payment, accounts, onClose, onEdit, onAction, onDeleteR
       </section>
 
       <section className="detail-section">
-        <div className="section-title"><h3>付款信息</h3><button onClick={onEdit}><Pencil size={15} />编辑</button></div>
+        <div className="section-title"><h3>付款信息</h3>{canEdit && <button onClick={onEdit}><Pencil size={15} />编辑</button>}</div>
         <div className="amount-hero"><span>付款金额</span><strong>{money.format(payment.amount)}</strong><em>{payment.type === "EXTERNAL" ? "对外付款" : "账户间内部转账"}</em></div>
         <dl className="detail-grid">
           <div><dt>付款日期</dt><dd>{payment.paymentDate}</dd></div><div><dt>录入人</dt><dd>{payment.createdBy}</dd></div>
@@ -819,7 +1122,7 @@ function PaymentDetail({ payment, accounts, onClose, onEdit, onAction, onDeleteR
         <div className="empty-file"><ShieldCheck size={21} /><span><b>内部转账无需 PDF 回单</b><em>授权确认后系统将直接完成本笔转账</em></span></div>
       </section> : <section className="detail-section">
         <div className="section-title"><h3>银行回单</h3><span className="file-count">{payment.receipts.length} 个文件</span></div>
-        {payment.receipts.length > 0 ? <div className="file-list">{payment.receipts.map((file) => <div key={file.id} className="file-item"><span className="pdf-icon">PDF</span><span><b>{file.filename}</b><em>{file.size} · {file.uploadedBy} 上传于 {file.uploadedAt}</em></span><button aria-label="预览" onClick={() => onPreview(file)}><Eye size={16} /></button><button aria-label="下载" onClick={() => onDownload(file)}><Download size={16} /></button><button aria-label="删除" onClick={() => onDeleteReceipt(file.id)}><Trash2 size={16} /></button></div>)}</div> : <div className="empty-file"><Paperclip size={21} /><span><b>{payment.status === "COMPLETED" ? "本记录未附 PDF" : "尚未上传银行回单"}</b><em>{payment.status === "WAITING_PDF" ? "可以上传 PDF，也可以直接选择跳过并完成" : payment.status === "COMPLETED" ? "PDF 为可选附件，未上传不影响完成状态" : "PDF 为可选附件，可在回单阶段上传或跳过"}</em></span></div>}
+        {payment.receipts.length > 0 ? <div className="file-list">{payment.receipts.map((file) => <div key={file.id} className="file-item"><span className="pdf-icon">PDF</span><span><b>{file.filename}</b><em>{file.size} · {file.uploadedBy} 上传于 {file.uploadedAt}</em></span><button aria-label="预览" onClick={() => onPreview(file)}><Eye size={16} /></button><button aria-label="下载" onClick={() => onDownload(file)}><Download size={16} /></button>{canEdit && <button aria-label="删除" onClick={() => onDeleteReceipt(file.id)}><Trash2 size={16} /></button>}</div>)}</div> : <div className="empty-file"><Paperclip size={21} /><span><b>{payment.status === "COMPLETED" ? "本记录未附 PDF" : "尚未上传银行回单"}</b><em>{payment.status === "WAITING_PDF" ? "可以上传 PDF，也可以直接选择跳过并完成" : payment.status === "COMPLETED" ? "PDF 为可选附件，未上传不影响完成状态" : "PDF 为可选附件，可在回单阶段上传或跳过"}</em></span></div>}
       </section>}
 
       <section className="detail-section log-section">
@@ -833,20 +1136,21 @@ function PaymentDetail({ payment, accounts, onClose, onEdit, onAction, onDeleteR
       {payment.status === "WAITING_AUTHORIZATION" && <button className="button primary grow" onClick={() => onAction("authorize")}><ShieldCheck size={18} />{payment.type === "INTERNAL" ? "确认授权并完成" : "确认授权"}</button>}
       {payment.type === "EXTERNAL" && payment.status === "WAITING_PDF" && <button className="button secondary grow" onClick={() => onAction("upload")}><Upload size={18} />上传 PDF</button>}
       {payment.type === "EXTERNAL" && payment.status === "WAITING_PDF" && <button className="button primary grow" onClick={() => onAction("complete")}><CheckCircle2 size={18} />{payment.receipts.length ? "确认完成" : "跳过 PDF 并完成"}</button>}
-      {payment.status === "COMPLETED" && <button className="button secondary grow" onClick={() => onAction("uncomplete")}><RotateCcw size={17} />取消完成</button>}
+      {payment.status === "COMPLETED" && canEdit && <button className="button secondary grow" onClick={() => onAction("uncomplete")}><RotateCcw size={17} />取消完成</button>}
       {payment.status !== "DRAFT" && payment.status !== "COMPLETED" && <button className="button secondary" onClick={() => onAction("return")}><ArrowLeft size={17} />退回</button>}
+      {canDeleteDraft && <button className="button danger-outline" onClick={onDeleteDraft}><Trash2 size={17} />删除草稿</button>}
     </div>
   </>;
 }
 
-function PaymentForm({ mode, payment, accounts, onSubmit, onClose }: { mode: DrawerMode; payment?: Payment; accounts: Account[]; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onClose: () => void }) {
+function PaymentForm({ formRef, mode, payment, accounts, onDirtyChange, onSubmit, onClose }: { formRef: RefObject<HTMLFormElement | null>; mode: DrawerMode; payment?: Payment; accounts: Account[]; onDirtyChange: (dirty: boolean) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onClose: () => void }) {
   const [type, setType] = useState<PaymentType>(payment?.type ?? "EXTERNAL");
   const [sourceAccountId, setSourceAccountId] = useState<number | "">(payment?.accountId ?? "");
   const [transferTargetId, setTransferTargetId] = useState<number | "">(payment?.transferInAccountId ?? "");
   const activeAccounts = accounts.filter((account) => account.active || account.id === payment?.accountId);
   const internalTargetAccounts = activeAccounts.filter((account) => account.id !== sourceAccountId);
   const sourceAccountName = payment?.sourceAccountName || accounts.find((account) => account.id === payment?.accountId)?.name || "";
-  return <form className="drawer-form" onSubmit={onSubmit}>
+  return <form ref={formRef} className="drawer-form" onSubmit={onSubmit} onInput={() => onDirtyChange(true)} onChange={() => onDirtyChange(true)}>
     <div className="panel-header form-header"><div><span className="eyebrow">{mode === "edit-payment" ? "EDIT PAYMENT" : "NEW PAYMENT"}</span><h2>{mode === "edit-payment" ? "编辑付款记录" : "新增付款记录"}</h2><p>{mode === "edit-payment" ? `${payment?.businessNo} · 所有字段与流程状态均可修改` : "填写基础信息后保存，后续可随时继续修改"}</p></div><button type="button" className="icon-button panel-close" onClick={onClose}><X size={19} /></button></div>
     <div className="panel-scroll form-scroll">
       <div className="form-section"><h3>付款类型</h3><div className="segmented"><label className={type === "EXTERNAL" ? "active" : ""}><input type="radio" name="type" value="EXTERNAL" checked={type === "EXTERNAL"} onChange={() => setType("EXTERNAL")} /><Building2 size={18} /><span><b>对外付款</b><em>付款与收款账户均可自由填写</em></span></label><label className={type === "INTERNAL" ? "active" : ""}><input type="radio" name="type" value="INTERNAL" checked={type === "INTERNAL"} onChange={() => setType("INTERNAL")} /><ArrowRight size={18} /><span><b>内部转账</b><em>从常用银行账户中选择</em></span></label></div></div>
@@ -951,6 +1255,37 @@ function ProfileDialog({ user, onClose, onSubmit, onLogout }: { user: AppUser; o
       </div>
       <div className="dialog-actions"><button type="button" className="button secondary" onClick={onLogout}>退出登录</button><button type="submit" className="button primary">保存资料</button></div>
     </form>
+  </div>;
+}
+
+function UnsavedChangesDialog({ onSave, onDiscard, onCancel }: { onSave: () => void; onDiscard: () => void; onCancel: () => void }) {
+  return <div className="dialog-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
+    <div className="action-dialog unsaved-dialog" role="dialog" aria-modal="true" aria-labelledby="unsaved-title">
+      <button type="button" className="icon-button dialog-close" onClick={onCancel}><X size={19} /></button>
+      <span className="dialog-icon"><Pencil size={23} /></span>
+      <h2 id="unsaved-title">有未保存的修改</h2>
+      <p>当前付款详情已修改但尚未保存。请选择如何继续，避免丢失数据。</p>
+      <div className="dialog-actions">
+        <button type="button" className="button secondary" onClick={onCancel}>取消</button>
+        <button type="button" className="button secondary" onClick={onDiscard}>放弃修改</button>
+        <button type="button" className="button primary" onClick={onSave}>保存并继续</button>
+      </div>
+    </div>
+  </div>;
+}
+
+function ConfirmDialog({ title, description, confirmLabel, danger, onCancel, onConfirm }: { title: string; description: string; confirmLabel: string; danger?: boolean; onCancel: () => void; onConfirm: () => void }) {
+  return <div className="dialog-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
+    <div className="action-dialog" role="dialog" aria-modal="true">
+      <button type="button" className="icon-button dialog-close" onClick={onCancel}><X size={19} /></button>
+      <span className={`dialog-icon ${danger ? "danger" : ""}`}><Trash2 size={23} /></span>
+      <h2>{title}</h2>
+      <p>{description}</p>
+      <div className="dialog-actions">
+        <button type="button" className="button secondary" onClick={onCancel}>取消</button>
+        <button type="button" className={`button ${danger ? "danger-button" : "primary"}`} onClick={onConfirm}>{confirmLabel}</button>
+      </div>
+    </div>
   </div>;
 }
 

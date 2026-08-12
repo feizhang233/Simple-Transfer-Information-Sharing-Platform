@@ -48,6 +48,7 @@ from .security import (
     ROLE_ORDER_CREATOR,
     ROLE_REVIEWER,
     ReadyUser,
+    can_edit_payment_record,
     create_session,
     hash_password,
     require_roles,
@@ -217,6 +218,33 @@ def delete_account(account_id: int, current_user: User = Depends(require_roles(R
     db.commit()
 
 
+def _text_tokens(value: str | None) -> list[str]:
+    """Split free-text filters into non-empty tokens for multi-keyword fuzzy match."""
+    if not value:
+        return []
+    return [token for token in value.strip().split() if token]
+
+
+def _payment_text_match(token: str):
+    """OR across searchable payment text fields (fuzzy partial match)."""
+    like = f"%{token}%"
+    return or_(
+        Payment.business_no.like(like),
+        Payment.purpose.like(like),
+        Payment.note.like(like),
+        Payment.payee_name.like(like),
+        Payment.payee_bank.like(like),
+        Payment.payee_account.like(like),
+        Payment.source_account_name.like(like),
+        Payment.created_by.like(like),
+        Payment.transferrer.like(like),
+        Payment.authorizer.like(like),
+        Payment.current_handler.like(like),
+        Payment.account.has(BankAccount.name.like(like)),
+        Payment.transfer_in_account.has(BankAccount.name.like(like)),
+    )
+
+
 def filtered_payment_query(
     *, status: str | None, payment_type: str | None, account_id: int | None,
     payee: str | None, company: str | None, date_from: date | None, date_to: date | None,
@@ -229,15 +257,16 @@ def filtered_payment_query(
         query = query.where(Payment.payment_type == payment_type)
     if account_id:
         query = query.where(Payment.account_id == account_id)
-    if payee:
-        query = query.where(Payment.payee_name.like(f"%{payee}%"))
-    if company:
-        token = f"%{company}%"
+    for token in _text_tokens(payee):
+        like = f"%{token}%"
+        query = query.where(or_(Payment.payee_name.like(like), Payment.payee_bank.like(like), Payment.payee_account.like(like)))
+    for token in _text_tokens(company):
+        like = f"%{token}%"
         query = query.where(or_(
-            Payment.payee_name.like(token),
-            Payment.source_account_name.like(token),
-            Payment.account.has(BankAccount.name.like(token)),
-            Payment.transfer_in_account.has(BankAccount.name.like(token)),
+            Payment.payee_name.like(like),
+            Payment.source_account_name.like(like),
+            Payment.account.has(BankAccount.name.like(like)),
+            Payment.transfer_in_account.has(BankAccount.name.like(like)),
         ))
     if date_from:
         query = query.where(Payment.payment_date >= date_from)
@@ -247,9 +276,8 @@ def filtered_payment_query(
         query = query.where(Payment.created_at >= created_from)
     if created_to:
         query = query.where(Payment.created_at <= created_to)
-    if keyword:
-        token = f"%{keyword}%"
-        query = query.where(or_(Payment.business_no.like(token), Payment.purpose.like(token), Payment.payee_name.like(token), Payment.source_account_name.like(token)))
+    for token in _text_tokens(keyword):
+        query = query.where(_payment_text_match(token))
     return query
 
 
@@ -331,6 +359,8 @@ def get_payment(payment_id: int, current_user: ReadyUser, db: Session = Depends(
 @app.put("/api/payments/{payment_id}", response_model=PaymentOut)
 def update_payment(payment_id: int, payload: PaymentUpdate, current_user: ReadyUser, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
+    if not can_edit_payment_record(current_user, payment.status):
+        raise HTTPException(403, "已完成的付款仅 FEIZHANG 可以编辑")
     validate_payment_accounts(db, payload)
     previous = payment.status
     values = payload.model_dump(exclude={"change_note", "status"})
@@ -345,6 +375,24 @@ def update_payment(payment_id: int, payload: PaymentUpdate, current_user: ReadyU
     audit(payment, current_user.name, "UPDATE_PAYMENT", "编辑付款记录", change_notes or None)
     db.commit()
     return payment_or_404(db, payment_id)
+
+
+@app.delete("/api/payments/{payment_id}", status_code=204)
+def delete_payment(payment_id: int, current_user: ReadyUser, db: Session = Depends(get_db)):
+    """Delete a draft payment. Requires edit capability (any ready user) and DRAFT status."""
+    payment = payment_or_404(db, payment_id)
+    if payment.status != "DRAFT":
+        raise HTTPException(409, "仅草稿状态的付款记录可以删除")
+    # Remove stored PDF files first (if any), then cascade-delete ORM rows.
+    for receipt in list(payment.receipts):
+        path = settings.upload_dir / receipt.stored_filename
+        if path.exists():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    db.delete(payment)
+    db.commit()
 
 
 @app.post("/api/payments/{payment_id}/submit-order", response_model=PaymentOut)
@@ -456,6 +504,8 @@ def preview_receipt(payment_id: int, receipt_id: int, current_user: ReadyUser, d
 @app.delete("/api/payments/{payment_id}/receipts/{receipt_id}", response_model=PaymentOut)
 def delete_receipt(payment_id: int, receipt_id: int, current_user: ReadyUser, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
+    if not can_edit_payment_record(current_user, payment.status):
+        raise HTTPException(403, "已完成的付款仅 FEIZHANG 可以编辑")
     receipt = next((item for item in payment.receipts if item.id == receipt_id and not item.deleted), None)
     if not receipt:
         raise HTTPException(404, "PDF 不存在或已删除")
@@ -490,6 +540,8 @@ def cancel_completion(payment_id: int, payload: ReturnAction, current_user: Read
     payment = payment_or_404(db, payment_id)
     if payment.status != "COMPLETED":
         raise HTTPException(409, "该记录尚未完成")
+    if not can_edit_payment_record(current_user, payment.status):
+        raise HTTPException(403, "已完成的付款仅 FEIZHANG 可以编辑")
     payment.status = "WAITING_AUTHORIZATION" if payment.payment_type == "INTERNAL" else "WAITING_PDF"
     payment.current_handler = user_name_for_role(db, ROLE_REVIEWER) if payment.payment_type == "INTERNAL" else current_user.name
     payment.completed_at = None
@@ -536,7 +588,3 @@ def dashboard(current_user: ReadyUser, db: Session = Depends(get_db)):
     values = {row[0]: (row[1], row[2]) for row in rows}
     statuses = ("DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "WAITING_PDF", "COMPLETED")
     return [DashboardBucket(status=status, count=values.get(status, (0, Decimal("0")))[0], amount=values.get(status, (0, Decimal("0")))[1]) for status in statuses]
-    ProfileResult,
-    ProfileUpdate,
-    SessionOut,
-    UserOut,

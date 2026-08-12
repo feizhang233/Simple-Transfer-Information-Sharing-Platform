@@ -34,6 +34,20 @@ def has_role(user: User, *roles: str) -> bool:
         return True
     return user.role in roles
 
+
+def is_feizhang_user(user: User) -> bool:
+    """识别 FEIZHANG 账号（用户名 feizhang 或显示名 FEIZHANG，大小写不敏感）。"""
+    username = (user.username or "").strip().lower()
+    name = (user.name or "").strip().upper()
+    return username == "feizhang" or name == "FEIZHANG"
+
+
+def can_edit_payment_record(user: User, status: str) -> bool:
+    """未完成订单：所有就绪用户可编辑；已完成订单：仅 FEIZHANG 可编辑。"""
+    if status != "COMPLETED":
+        return True
+    return is_feizhang_user(user)
+
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
