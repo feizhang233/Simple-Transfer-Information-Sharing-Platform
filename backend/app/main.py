@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -16,6 +17,15 @@ from openpyxl.utils import get_column_letter
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from .archives import (
+    archive_file_path,
+    archive_or_404,
+    archive_to_out,
+    download_headers,
+    generate_archive,
+    list_archives,
+    start_archive_scheduler,
+)
 from .config import get_settings
 from .database import Base, SessionLocal, engine, get_db
 from .database_io import database_export, import_database
@@ -25,6 +35,8 @@ from .schemas import (
     AccountCreate,
     AccountOut,
     AccountUpdate,
+    ArchiveCreate,
+    ArchiveOut,
     CompleteAction,
     LoginRequest,
     PaymentCreate,
@@ -56,6 +68,7 @@ from .security import (
 from .workflow import previous_status
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 app = FastAPI(title=settings.app_name, version="1.0.0", docs_url="/api/docs", openapi_url="/api/openapi.json")
 app.add_middleware(
     CORSMiddleware,
@@ -76,6 +89,13 @@ def startup() -> None:
     with SessionLocal() as db:
         sync_users(db, settings.initial_user_password)
         ensure_transfer_user(db)
+        try:
+            from .archives import ensure_due_monthly_archives
+
+            ensure_due_monthly_archives(db)
+        except Exception:
+            logger.exception("启动时补齐月度归档失败")
+    start_archive_scheduler()
 
 
 @app.get("/api/health")
@@ -607,6 +627,56 @@ def cancel_completion(payment_id: int, payload: ReturnAction, current_user: Read
     audit(payment, current_user.name, "CANCEL_COMPLETION", "取消完成状态", payload.reason)
     db.commit()
     return payment_or_404(db, payment_id)
+
+
+@app.get("/api/archives", response_model=list[ArchiveOut])
+def get_archives(current_user: ReadyUser, db: Session = Depends(get_db)):
+    return [archive_to_out(item) for item in list_archives(db)]
+
+
+@app.post("/api/archives", response_model=ArchiveOut, status_code=201)
+def create_archive(payload: ArchiveCreate, current_user: ReadyUser, db: Session = Depends(get_db)):
+    archive = generate_archive(
+        db,
+        period_type=payload.period_type,
+        source="MANUAL",
+        created_by=current_user.name,
+        year=payload.year,
+        month=payload.month,
+        quarter=payload.quarter,
+        date_from=payload.date_from,
+        date_to=payload.date_to,
+    )
+    if archive is None:
+        raise HTTPException(409, "该时间范围内没有付款记录")
+    return archive_to_out(archive)
+
+
+@app.get("/api/archives/{archive_id}", response_model=ArchiveOut)
+def get_archive(archive_id: int, current_user: ReadyUser, db: Session = Depends(get_db)):
+    return archive_to_out(archive_or_404(db, archive_id))
+
+
+@app.get("/api/archives/{archive_id}/record.xlsx")
+def download_archive_record(archive_id: int, current_user: ReadyUser, db: Session = Depends(get_db)):
+    archive = archive_or_404(db, archive_id)
+    path = archive_file_path(archive, "record")
+    return FileResponse(
+        path,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=download_headers(archive.record_filename),
+    )
+
+
+@app.get("/api/archives/{archive_id}/report.xlsx")
+def download_archive_report(archive_id: int, current_user: ReadyUser, db: Session = Depends(get_db)):
+    archive = archive_or_404(db, archive_id)
+    path = archive_file_path(archive, "report")
+    return FileResponse(
+        path,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=download_headers(archive.report_filename),
+    )
 
 
 @app.get("/api/database/export.json")

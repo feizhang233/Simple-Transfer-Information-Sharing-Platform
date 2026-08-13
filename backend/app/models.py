@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Numeric, String, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -115,3 +115,32 @@ class OperationLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
 
     payment: Mapped[Payment] = relationship(back_populates="logs")
+
+
+class PaymentArchive(Base):
+    __tablename__ = "payment_archives"
+    __table_args__ = (
+        UniqueConstraint("period_type", "period_key", "source", name="ux_payment_archives_period_source"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    period_type: Mapped[str] = mapped_column(String(16), index=True)
+    period_key: Mapped[str] = mapped_column(String(48), index=True)
+    period_label: Mapped[str] = mapped_column(String(80))
+    date_from: Mapped[date] = mapped_column(Date, index=True)
+    date_to: Mapped[date] = mapped_column(Date)
+    source: Mapped[str] = mapped_column(String(16), default="MANUAL", index=True)
+    created_by: Mapped[str] = mapped_column(String(40))
+    payment_count: Mapped[int] = mapped_column(default=0)
+    total_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("0"))
+    stored_prefix: Mapped[str] = mapped_column(String(64), unique=True)
+    record_filename: Mapped[str] = mapped_column(String(180))
+    record_stored_name: Mapped[str] = mapped_column(String(180))
+    record_size_bytes: Mapped[int] = mapped_column(default=0)
+    report_filename: Mapped[str] = mapped_column(String(180))
+    report_stored_name: Mapped[str] = mapped_column(String(180))
+    report_size_bytes: Mapped[int] = mapped_column(default=0)
+    payer_summary: Mapped[str] = mapped_column(Text, default="[]")
+    type_summary: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)

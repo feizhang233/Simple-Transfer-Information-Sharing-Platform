@@ -8,6 +8,7 @@ import {
   Bell,
   Building2,
   CalendarDays,
+  CalendarRange,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -38,7 +39,9 @@ import {
 } from "lucide-react";
 import { FormEvent, RefObject, useEffect, useMemo, useRef, useState } from "react";
 
-type Page = "dashboard" | "payments" | "accounts";
+type Page = "dashboard" | "payments" | "archives" | "accounts";
+type ArchivePeriodType = "MONTH" | "QUARTER" | "YEAR" | "CUSTOM";
+type ArchiveSource = "AUTO" | "MANUAL";
 type PaymentType = "EXTERNAL" | "INTERNAL";
 type PaymentStatus =
   | "DRAFT"
@@ -100,6 +103,45 @@ type OperationLog = {
   operator: string;
   at: string;
   note?: string;
+};
+
+type ArchivePayerRow = {
+  payer: string;
+  count: number;
+  amount: number;
+  external_count: number;
+  external_amount: number;
+  internal_count: number;
+  internal_amount: number;
+};
+
+type ArchiveTypeRow = {
+  payment_type: PaymentType;
+  label: string;
+  count: number;
+  amount: number;
+  payer_count: number;
+};
+
+type PaymentArchive = {
+  id: number;
+  period_type: ArchivePeriodType;
+  period_key: string;
+  period_label: string;
+  date_from: string;
+  date_to: string;
+  source: ArchiveSource;
+  created_by: string;
+  payment_count: number;
+  total_amount: number;
+  record_filename: string;
+  record_size_bytes: number;
+  report_filename: string;
+  report_size_bytes: number;
+  payer_summary: ArchivePayerRow[];
+  type_summary: ArchiveTypeRow[];
+  created_at: string;
+  updated_at: string;
 };
 
 type Payment = {
@@ -232,6 +274,45 @@ function apiPayment(item: Record<string, unknown>): Payment {
   };
 }
 
+function apiArchive(item: Record<string, unknown>): PaymentArchive {
+  const payers = Array.isArray(item.payer_summary) ? item.payer_summary as Record<string, unknown>[] : [];
+  const types = Array.isArray(item.type_summary) ? item.type_summary as Record<string, unknown>[] : [];
+  return {
+    id: Number(item.id),
+    period_type: item.period_type as ArchivePeriodType,
+    period_key: String(item.period_key),
+    period_label: String(item.period_label),
+    date_from: String(item.date_from),
+    date_to: String(item.date_to),
+    source: item.source as ArchiveSource,
+    created_by: String(item.created_by),
+    payment_count: Number(item.payment_count),
+    total_amount: Number(item.total_amount),
+    record_filename: String(item.record_filename),
+    record_size_bytes: Number(item.record_size_bytes),
+    report_filename: String(item.report_filename),
+    report_size_bytes: Number(item.report_size_bytes),
+    payer_summary: payers.map((row) => ({
+      payer: String(row.payer),
+      count: Number(row.count),
+      amount: Number(row.amount),
+      external_count: Number(row.external_count),
+      external_amount: Number(row.external_amount),
+      internal_count: Number(row.internal_count),
+      internal_amount: Number(row.internal_amount),
+    })),
+    type_summary: types.map((row) => ({
+      payment_type: row.payment_type as PaymentType,
+      label: String(row.label),
+      count: Number(row.count),
+      amount: Number(row.amount),
+      payer_count: Number(row.payer_count),
+    })),
+    created_at: String(item.created_at).replace("T", " "),
+    updated_at: String(item.updated_at).replace("T", " "),
+  };
+}
+
 async function apiRequest<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -246,6 +327,11 @@ async function apiRequest<T>(path: string, token: string, init: RequestInit = {}
 function maskAccount(no: string) {
   const clean = no.replaceAll(" ", "");
   return `•••• ${clean.slice(-4)}`;
+}
+
+function fullAccount(no?: string) {
+  const value = no?.trim();
+  return value || "账号未填写";
 }
 
 function initials(name: string) {
@@ -1045,11 +1131,7 @@ export default function Home() {
     }
   }
 
-  const navItems = [
-    { id: "dashboard" as Page, label: "首页工作台", icon: LayoutDashboard },
-    { id: "payments" as Page, label: "付款管理", icon: CreditCard },
-    { id: "accounts" as Page, label: "银行账户设置", icon: Landmark },
-  ];
+  const pageTitle = page === "dashboard" ? "首页工作台" : page === "payments" ? "付款记录" : page === "archives" ? "月度归档" : "银行账户设置";
 
   if (authLoading) {
     return <main className="login-shell"><div className="login-card loading-card"><span className="brand-mark"><WalletCards size={21} /></span><h1>正在连接付款平台</h1><p>正在验证登录状态并加载工作区…</p></div></main>;
@@ -1070,10 +1152,13 @@ export default function Home() {
         </div>
         <nav>
           <span className="nav-caption">工作区</span>
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return <button key={item.id} className={page === item.id ? "active" : ""} onClick={() => navigate(item.id)}><Icon size={19} /><span>{item.label}</span>{item.id === "payments" && <em>{counts.DRAFT + counts.WAITING_TRANSFER + counts.WAITING_AUTHORIZATION + counts.WAITING_PDF}</em>}</button>;
-          })}
+          <button className={page === "dashboard" ? "active" : ""} onClick={() => navigate("dashboard")}><LayoutDashboard size={19} /><span>首页工作台</span></button>
+          <div className="nav-group">
+            <span className="nav-group-label">付款管理</span>
+            <button className={page === "payments" ? "active" : ""} onClick={() => navigate("payments")}><CreditCard size={19} /><span>付款记录</span><em>{counts.DRAFT + counts.WAITING_TRANSFER + counts.WAITING_AUTHORIZATION + counts.WAITING_PDF}</em></button>
+            <button className={page === "archives" ? "active" : ""} onClick={() => navigate("archives")}><CalendarRange size={19} /><span>月度归档</span></button>
+          </div>
+          <button className={page === "accounts" ? "active" : ""} onClick={() => navigate("accounts")}><Landmark size={19} /><span>银行账户设置</span></button>
         </nav>
         <div className="side-summary">
           <div className="side-summary-icon"><ShieldCheck size={18} /></div>
@@ -1091,7 +1176,11 @@ export default function Home() {
       <section className="content-shell">
         <header className="top-bar">
           <button className="mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={22} /></button>
-          <div className="breadcrumbs"><span>款序</span><ChevronRight size={14} /><b>{page === "dashboard" ? "首页工作台" : page === "payments" ? "付款管理" : "银行账户设置"}</b></div>
+          <div className="breadcrumbs">
+            <span>款序</span><ChevronRight size={14} />
+            {(page === "payments" || page === "archives") && <><span>付款管理</span><ChevronRight size={14} /></>}
+            <b>{pageTitle}</b>
+          </div>
           <div className="top-actions">
             <div className="notification-wrap">
               <button
@@ -1268,6 +1357,10 @@ export default function Home() {
           </section>
         )}
 
+        {page === "archives" && (
+          <ArchivesPage token={authToken} onNotify={notify} onDownload={downloadFile} />
+        )}
+
         {page === "accounts" && (
           <AccountsPage accounts={accounts} payments={payments} users={teamUsers.map((user) => user.name)} canManage={canReview} onCreate={() => { setAccountEditingId(null); setDrawerMode("new-account"); }} onEdit={(id) => { setAccountEditingId(id); setDrawerMode("edit-account"); }} onToggle={toggleAccount} onExportDatabase={exportDatabase} onImportDatabase={importDatabase} databaseFileRef={databaseFileRef} drawerMode={drawerMode} editingId={accountEditingId} onSubmit={handleAccountSubmit} onClose={() => setDrawerMode("detail")} />
         )}
@@ -1413,8 +1506,9 @@ function PaymentDetail({ payment, accounts, canEdit, canConfirmTransfer, canDele
   const linkedSourceAccount = accountMap.get(payment.accountId ?? 0);
   const recipientAccount = accountMap.get(payment.transferInAccountId ?? 0);
   const sourceAccount = payment.sourceAccountName || linkedSourceAccount?.name || "未填写";
+  // 详情里展示完整账号，后续执行付款的人需要对照转账。
   const sourceAccountMeta = linkedSourceAccount
-    ? `${linkedSourceAccount.bank} · ${maskAccount(linkedSourceAccount.accountNo)}`
+    ? `${linkedSourceAccount.bank} · ${fullAccount(linkedSourceAccount.accountNo)}`
     : payment.sourceAccountName
       ? "平台账户"
       : "账户信息待补充";
@@ -1422,9 +1516,9 @@ function PaymentDetail({ payment, accounts, canEdit, canConfirmTransfer, canDele
   const stepIndex = Math.max(0, progressStatuses.indexOf(payment.status));
   const recipient = payment.type === "EXTERNAL" ? payment.payeeName : recipientAccount?.name;
   const recipientMeta = payment.type === "EXTERNAL"
-    ? `${payment.payeeBank ?? "收款银行未填写"} · ${payment.payeeAccount ? maskAccount(payment.payeeAccount) : "账号未填写"}`
+    ? `${payment.payeeBank ?? "收款银行未填写"} · ${fullAccount(payment.payeeAccount)}`
     : recipientAccount
-      ? `${recipientAccount.bank} · ${maskAccount(recipientAccount.accountNo)}${recipientAccount.active ? "" : " · 已停用"}`
+      ? `${recipientAccount.bank} · ${fullAccount(recipientAccount.accountNo)}${recipientAccount.active ? "" : " · 已停用"}`
       : payment.transferInAccountId
         ? `关联账户 #${payment.transferInAccountId}`
         : "账户信息待补充";
@@ -1521,6 +1615,212 @@ function PaymentDetail({ payment, accounts, canEdit, canConfirmTransfer, canDele
       {canDeleteDraft && <button className="button danger-outline" onClick={onDeleteDraft}><Trash2 size={17} />删除草稿</button>}
     </div>
   </>;
+}
+
+function lastMonthParts() {
+  const now = new Date();
+  const last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  return { year: last.getFullYear(), month: last.getMonth() + 1 };
+}
+
+function monthInputValue(year: number, month: number) {
+  return `${year}-${String(month).padStart(2, "0")}`;
+}
+
+function formatFileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function ArchivesPage({ token, onNotify, onDownload }: { token: string; onNotify: (message: string) => void; onDownload: (path: string, filename: string) => Promise<void> }) {
+  const initial = lastMonthParts();
+  const [archives, setArchives] = useState<PaymentArchive[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [periodType, setPeriodType] = useState<ArchivePeriodType>("MONTH");
+  const [year, setYear] = useState(initial.year);
+  const [month, setMonth] = useState(initial.month);
+  const [quarter, setQuarter] = useState(Math.ceil(initial.month / 3));
+  const [dateFrom, setDateFrom] = useState(`${monthInputValue(initial.year, initial.month)}-01`);
+  const [dateTo, setDateTo] = useState(() => {
+    const end = new Date(initial.year, initial.month, 0);
+    return `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`;
+  });
+  const years = useMemo(() => {
+    const current = new Date().getFullYear();
+    return Array.from({ length: current - 2019 }, (_, index) => current - index);
+  }, []);
+
+  async function loadArchives() {
+    const items = await apiRequest<Record<string, unknown>[]>("/archives", token);
+    setArchives(items.map(apiArchive));
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    loadArchives()
+      .catch((error) => {
+        if (!cancelled) onNotify(error instanceof Error ? error.message : "加载归档失败");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [token]);
+
+  async function handleGenerate() {
+    setGenerating(true);
+    try {
+      const created = await apiRequest<Record<string, unknown>>("/archives", token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          period_type: periodType,
+          year: periodType === "CUSTOM" ? undefined : year,
+          month: periodType === "MONTH" ? month : undefined,
+          quarter: periodType === "QUARTER" ? quarter : undefined,
+          date_from: periodType === "CUSTOM" ? dateFrom : undefined,
+          date_to: periodType === "CUSTOM" ? dateTo : undefined,
+        }),
+      });
+      const archive = apiArchive(created);
+      setArchives((items) => [archive, ...items.filter((item) => item.id !== archive.id)]);
+      onNotify(`已生成 ${archive.period_label} 的付款记录和支付报告`);
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : "生成归档失败");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  return <section className="page archives-page">
+    <div className="page-heading">
+      <div>
+        <span className="eyebrow">MONTHLY ARCHIVE</span>
+        <h1>月度归档</h1>
+        <p>每月 10 日自动导出上一自然月的付款记录和支付报告；也可以按月份、季度、年度或自定义区间重新整理。</p>
+      </div>
+    </div>
+
+    <div className="archive-generate-card">
+      <div>
+        <h2>选择时间维度</h2>
+        <p>记录保留每笔付款的原始字段；报告分别按付款方和付款类型汇总金额与笔数。</p>
+      </div>
+      <div className="archive-dimension" role="tablist" aria-label="时间维度">
+        {([
+          ["MONTH", "按月"],
+          ["QUARTER", "按季"],
+          ["YEAR", "按年"],
+          ["CUSTOM", "自定义"],
+        ] as const).map(([value, label]) => (
+          <button key={value} type="button" className={periodType === value ? "active" : ""} onClick={() => setPeriodType(value)}>{label}</button>
+        ))}
+      </div>
+      <div className="archive-period-fields">
+        {periodType !== "CUSTOM" && (
+          <label className="select-field">
+            <CalendarDays size={16} />
+            <select value={year} onChange={(event) => setYear(Number(event.target.value))} aria-label="年份">
+              {years.map((item) => <option key={item} value={item}>{item} 年</option>)}
+            </select>
+            <ChevronDown size={14} />
+          </label>
+        )}
+        {periodType === "MONTH" && (
+          <label className="select-field">
+            <CalendarRange size={16} />
+            <select value={month} onChange={(event) => setMonth(Number(event.target.value))} aria-label="月份">
+              {Array.from({ length: 12 }, (_, index) => index + 1).map((item) => <option key={item} value={item}>{item} 月</option>)}
+            </select>
+            <ChevronDown size={14} />
+          </label>
+        )}
+        {periodType === "QUARTER" && (
+          <label className="select-field">
+            <CalendarRange size={16} />
+            <select value={quarter} onChange={(event) => setQuarter(Number(event.target.value))} aria-label="季度">
+              <option value={1}>第一季度</option>
+              <option value={2}>第二季度</option>
+              <option value={3}>第三季度</option>
+              <option value={4}>第四季度</option>
+            </select>
+            <ChevronDown size={14} />
+          </label>
+        )}
+        {periodType === "CUSTOM" && (
+          <div className="date-range archive-date-range">
+            <CalendarDays size={16} />
+            <input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} aria-label="开始日期" />
+            <span>—</span>
+            <input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} aria-label="结束日期" />
+          </div>
+        )}
+        <button className="button primary" type="button" disabled={generating} onClick={() => void handleGenerate()}>
+          <FileText size={17} />{generating ? "正在生成…" : "生成记录和报告"}
+        </button>
+      </div>
+    </div>
+
+    {loading ? (
+      <div className="empty-state"><Clock3 size={28} /><b>正在整理归档</b><span>系统会同时检查是否已到每月 10 日的自动导出时间</span></div>
+    ) : archives.length === 0 ? (
+      <div className="empty-state"><CalendarRange size={28} /><b>还没有导出记录</b><span>到每月 10 日会自动生成上月归档，也可以先按上面的时间维度手动生成</span></div>
+    ) : (
+      <div className="archive-list">
+        {archives.map((archive) => (
+          <article key={archive.id} className="archive-card">
+            <div className="archive-card-head">
+              <div>
+                <span className={`archive-source ${archive.source.toLowerCase()}`}>{archive.source === "AUTO" ? "自动导出" : "手动生成"}</span>
+                <h3>{archive.period_label}</h3>
+                <p>{archive.date_from} 至 {archive.date_to} · {archive.created_by} · {archive.created_at.slice(0, 16)}</p>
+              </div>
+              <div className="archive-card-stats">
+                <span><b>{archive.payment_count}</b><em>笔记录</em></span>
+                <span><b>{money.format(archive.total_amount)}</b><em>合计金额</em></span>
+              </div>
+            </div>
+            <div className="archive-summary-grid">
+              <div>
+                <h4>按付款方</h4>
+                {archive.payer_summary.length === 0 ? <p className="archive-empty-hint">该区间没有可汇总的付款方</p> : (
+                  <table>
+                    <thead><tr><th>付款方</th><th>笔数</th><th>金额</th></tr></thead>
+                    <tbody>
+                      {archive.payer_summary.map((row) => (
+                        <tr key={row.payer}><td>{row.payer}</td><td>{row.count}</td><td>{money.format(row.amount)}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              <div>
+                <h4>按付款类型</h4>
+                <table>
+                  <thead><tr><th>类型</th><th>笔数</th><th>金额</th></tr></thead>
+                  <tbody>
+                    {archive.type_summary.map((row) => (
+                      <tr key={row.payment_type}><td>{row.label}</td><td>{row.count}</td><td>{money.format(row.amount)}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="archive-card-actions">
+              <button type="button" className="button secondary" onClick={() => void onDownload(`/archives/${archive.id}/record.xlsx`, archive.record_filename)}>
+                <Download size={16} />下载记录<span>{formatFileSize(archive.record_size_bytes)}</span>
+              </button>
+              <button type="button" className="button secondary" onClick={() => void onDownload(`/archives/${archive.id}/report.xlsx`, archive.report_filename)}>
+                <Download size={16} />下载报告<span>{formatFileSize(archive.report_size_bytes)}</span>
+              </button>
+            </div>
+          </article>
+        ))}
+      </div>
+    )}
+  </section>;
 }
 
 function accountOptionLabel(account: Account) {

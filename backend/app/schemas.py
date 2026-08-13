@@ -174,3 +174,55 @@ class ProfileUpdate(BaseModel):
 class ProfileResult(BaseModel):
     user: UserOut
     access_token: str | None = None
+
+
+ArchivePeriodType = Literal["MONTH", "QUARTER", "YEAR", "CUSTOM"]
+ArchiveSource = Literal["AUTO", "MANUAL"]
+
+
+class ArchiveCreate(BaseModel):
+    period_type: ArchivePeriodType
+    year: int | None = Field(default=None, ge=2000, le=2100)
+    month: int | None = Field(default=None, ge=1, le=12)
+    quarter: int | None = Field(default=None, ge=1, le=4)
+    date_from: date | None = None
+    date_to: date | None = None
+
+
+class ArchivePayerRow(BaseModel):
+    payer: str
+    count: int
+    amount: Decimal
+    external_count: int
+    external_amount: Decimal
+    internal_count: int
+    internal_amount: Decimal
+
+
+class ArchiveTypeRow(BaseModel):
+    payment_type: PaymentType
+    label: str
+    count: int
+    amount: Decimal
+    payer_count: int
+
+
+class ArchiveOut(ORMModel):
+    id: int
+    period_type: ArchivePeriodType
+    period_key: str
+    period_label: str
+    date_from: date
+    date_to: date
+    source: ArchiveSource
+    created_by: str
+    payment_count: int
+    total_amount: Decimal
+    record_filename: str
+    record_size_bytes: int
+    report_filename: str
+    report_size_bytes: int
+    payer_summary: list[ArchivePayerRow] = []
+    type_summary: list[ArchiveTypeRow] = []
+    created_at: datetime
+    updated_at: datetime
