@@ -64,7 +64,9 @@ test("keeps login, IAM and database actions wired to the API", async () => {
   assert.match(page, /对方账户始终可见/);
   assert.match(page, /function fullAccount/);
   assert.match(page, /详情里展示完整账号/);
-  assert.doesNotMatch(page.slice(page.indexOf("function PaymentDetail"), page.indexOf("function accountOptionLabel")), /maskAccount/);
+  assert.match(page, /route-card-payee/);
+  assert.match(page, /className="account-no"/);
+  assert.doesNotMatch(page.slice(page.indexOf("function PaymentDetail"), page.indexOf("function lastMonthParts")), /maskAccount/);
   assert.match(page, /对外付款也从平台维护的账户中选择转出账户/);
   assert.match(page, /name="status"/);
   assert.match(page, /skip_receipt/);

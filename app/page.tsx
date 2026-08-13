@@ -1507,21 +1507,16 @@ function PaymentDetail({ payment, accounts, canEdit, canConfirmTransfer, canDele
   const recipientAccount = accountMap.get(payment.transferInAccountId ?? 0);
   const sourceAccount = payment.sourceAccountName || linkedSourceAccount?.name || "未填写";
   // 详情里展示完整账号，后续执行付款的人需要对照转账。
-  const sourceAccountMeta = linkedSourceAccount
-    ? `${linkedSourceAccount.bank} · ${fullAccount(linkedSourceAccount.accountNo)}`
-    : payment.sourceAccountName
-      ? "平台账户"
-      : "账户信息待补充";
+  const sourceBank = linkedSourceAccount?.bank || (payment.sourceAccountName ? "平台账户" : "账户信息待补充");
+  const sourceNo = linkedSourceAccount?.accountNo;
   const progressStatuses: PaymentStatus[] = payment.type === "INTERNAL" ? ["DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "COMPLETED"] : statusOrder;
   const stepIndex = Math.max(0, progressStatuses.indexOf(payment.status));
   const recipient = payment.type === "EXTERNAL" ? payment.payeeName : recipientAccount?.name;
-  const recipientMeta = payment.type === "EXTERNAL"
-    ? `${payment.payeeBank ?? "收款银行未填写"} · ${fullAccount(payment.payeeAccount)}`
-    : recipientAccount
-      ? `${recipientAccount.bank} · ${fullAccount(recipientAccount.accountNo)}${recipientAccount.active ? "" : " · 已停用"}`
-      : payment.transferInAccountId
-        ? `关联账户 #${payment.transferInAccountId}`
-        : "账户信息待补充";
+  const recipientBank = payment.type === "EXTERNAL"
+    ? (payment.payeeBank || "收款银行未填写")
+    : recipientAccount?.bank || (payment.transferInAccountId ? `关联账户 #${payment.transferInAccountId}` : "账户信息待补充");
+  const recipientNo = payment.type === "EXTERNAL" ? payment.payeeAccount : recipientAccount?.accountNo;
+  const recipientInactive = payment.type === "INTERNAL" && Boolean(recipientAccount && !recipientAccount.active);
   return <>
     <div className="panel-header">
       <div><span className={`status-pill ${payment.status.toLowerCase()}`}><i />{statusMeta[payment.status].label}</span><h2>{payment.businessNo}</h2><p>创建于 {payment.createdAt}</p></div>
@@ -1548,9 +1543,24 @@ function PaymentDetail({ payment, accounts, canEdit, canConfirmTransfer, canDele
           </dl>
         </div>
         <div className="account-route">
-          <div className="route-card"><span>转出账户</span><b>{sourceAccount}</b><em>{sourceAccountMeta}</em></div>
-          <ArrowRight size={18} />
-          <div className="route-card"><span>{payment.type === "EXTERNAL" ? "收款方" : "转入账户"}</span><b>{recipient || "未填写"}</b><em>{recipientMeta}</em></div>
+          <article className="route-card">
+            <span>转出账户</span>
+            <b>{sourceAccount}</b>
+            <dl className="route-fields">
+              <div><dt>开户银行</dt><dd>{sourceBank}</dd></div>
+              <div><dt>账号</dt><dd className="account-no">{fullAccount(sourceNo)}</dd></div>
+            </dl>
+          </article>
+          <ArrowRight size={22} />
+          <article className="route-card route-card-payee">
+            <span>{payment.type === "EXTERNAL" ? "收款方" : "转入账户"}</span>
+            <b>{recipient || "未填写"}</b>
+            {recipientInactive && <small className="route-flag">已停用</small>}
+            <dl className="route-fields">
+              <div><dt>开户银行</dt><dd>{recipientBank}</dd></div>
+              <div><dt>账号</dt><dd className="account-no">{fullAccount(recipientNo)}</dd></div>
+            </dl>
+          </article>
         </div>
       </section>
 
