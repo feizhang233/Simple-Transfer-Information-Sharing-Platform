@@ -36,6 +36,21 @@ class PaymentFlexibilityTests(unittest.TestCase):
         self.assertIsNone(payload.account_id)
         self.assertEqual(payload.source_account_name, "临时项目账户")
 
+    def test_external_payment_accepts_pending_source_account(self) -> None:
+        payload = PaymentCreate(
+            payment_type="EXTERNAL",
+            payment_date=date(2025, 2, 1),
+            account_id=None,
+            source_account_name="待定",
+            amount=Decimal("10.00"),
+            purpose="账户待补充",
+            payee_name="示例收款方",
+            payee_bank="示例银行",
+            payee_account="00004444",
+        )
+        self.assertIsNone(payload.account_id)
+        self.assertEqual(payload.source_account_name, "待定")
+
         with self.assertRaises(ValidationError):
             PaymentCreate(
                 payment_type="INTERNAL",

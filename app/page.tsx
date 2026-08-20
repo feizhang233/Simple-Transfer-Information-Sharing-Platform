@@ -37,7 +37,8 @@ import {
   WalletCards,
   X,
 } from "lucide-react";
-import { FormEvent, RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, ReactNode, RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 type Page = "dashboard" | "payments" | "archives" | "accounts";
 type ArchivePeriodType = "MONTH" | "QUARTER" | "YEAR" | "CUSTOM";
@@ -51,6 +52,7 @@ type PaymentStatus =
   | "COMPLETED";
 type StatusFilter = PaymentStatus | "PENDING" | "ALL";
 type DrawerMode = "detail" | "new-payment" | "edit-payment" | "new-account" | "edit-account";
+type SourceAccountSelection = number | "PENDING" | "";
 type ActionType = "submit" | "transfer" | "authorize" | "upload" | "complete" | "return" | "uncomplete" | null;
 type UserRole = "DRAFTER" | "ORDER_CREATOR" | "REVIEWER" | "ADMIN";
 type PendingNav =
@@ -863,10 +865,12 @@ export default function Home() {
     }
     const form = new FormData(event.currentTarget);
     const type = String(form.get("type")) as PaymentType;
-    const accountId = Number(form.get("accountId")) || undefined;
+    const sourceSelection = String(form.get("accountId") || "");
+    const sourceIsPending = type === "EXTERNAL" && sourceSelection === "PENDING";
+    const accountId = sourceIsPending ? undefined : Number(sourceSelection) || undefined;
     const transferInAccountId = Number(form.get("transferInAccountId")) || undefined;
     const amount = Number(form.get("amount"));
-    if (!accountId) {
+    if (!accountId && !sourceIsPending) {
       pendingAfterSaveRef.current = null;
       return notify("请选择转出账户");
     }
@@ -878,7 +882,7 @@ export default function Home() {
       pendingAfterSaveRef.current = null;
       return notify("转出账户和转入账户不能相同");
     }
-    const selectedSourceAccount = accountMap.get(accountId);
+    const selectedSourceAccount = accountId ? accountMap.get(accountId) : undefined;
     if (type === "INTERNAL" && !transferInAccountId) {
       pendingAfterSaveRef.current = null;
       return notify("请选择转入账户");
@@ -886,10 +890,11 @@ export default function Home() {
     const data = {
       payment_type: type,
       payment_date: String(form.get("paymentDate")),
-      account_id: accountId,
+      // 待定账户必须显式传 null：JSON.stringify 会丢掉 undefined，编辑时可能残留原账户。
+      account_id: sourceIsPending ? null : accountId ?? null,
       transfer_in_account_id: type === "INTERNAL" ? transferInAccountId : null,
-      // 始终写入转出账户名称，重开详情时即使账户列表变化也能显示。
-      source_account_name: selectedSourceAccount?.name ?? null,
+      // 始终写入转出账户名称，重开详情时即使账户列表变化也能显示；待定账户不关联平台账户。
+      source_account_name: sourceIsPending ? "待定" : selectedSourceAccount?.name ?? null,
       amount,
       purpose: String(form.get("purpose")),
       note: String(form.get("note") || ""),
@@ -1265,8 +1270,8 @@ export default function Home() {
 
             <div className="filter-bar">
               <div className="search-field"><Search size={18} /><input value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="模糊搜索编号、客户、公司、备注…" /></div>
-              <label className="select-field"><Filter size={16} /><select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as PaymentType | "ALL")}><option value="ALL">全部类型</option><option value="EXTERNAL">对外付款</option><option value="INTERNAL">内部转账</option></select><ChevronDown size={14} /></label>
-              <label className="select-field"><Landmark size={16} /><select value={accountFilter} onChange={(event) => setAccountFilter(event.target.value === "ALL" ? "ALL" : Number(event.target.value))}><option value="ALL">全部账户</option>{accounts.filter((account) => account.active).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select><ChevronDown size={14} /></label>
+              <ChoiceSelect size="filter" icon={<Filter size={16} />} value={typeFilter} options={[{ value: "ALL", label: "全部类型" }, { value: "EXTERNAL", label: "对外付款" }, { value: "INTERNAL", label: "内部转账" }]} onChange={(value) => setTypeFilter(value as PaymentType | "ALL")} />
+              <ChoiceSelect size="filter" icon={<Landmark size={16} />} value={accountFilter === "ALL" ? "ALL" : String(accountFilter)} options={[{ value: "ALL", label: "全部账户" }, ...accounts.filter((account) => account.active).map((account) => ({ value: String(account.id), label: account.name }))]} onChange={(value) => setAccountFilter(value === "ALL" ? "ALL" : Number(value))} />
               <div className="filter-field"><UserRound size={16} /><input value={payeeInput} onChange={(event) => setPayeeInput(event.target.value)} placeholder="收款方" /></div>
               <div className="filter-field company-filter"><Building2 size={16} /><input value={companyInput} onChange={(event) => setCompanyInput(event.target.value)} placeholder="公司名称" /></div>
               <div className="date-range"><CalendarDays size={16} /><input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} aria-label="开始日期" /><span>—</span><input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} aria-label="结束日期" /></div>
@@ -1284,6 +1289,9 @@ export default function Home() {
                         const sourceLinked = accountMap.get(item.accountId ?? 0);
                         const targetLinked = accountMap.get(item.transferInAccountId ?? 0);
                         const sourceAccount = item.sourceAccountName || sourceLinked?.name || "—";
+                        const sourceMeta = sourceLinked
+                          ? `${sourceLinked.bank} · ${maskAccount(sourceLinked.accountNo)}`
+                          : item.sourceAccountName === "待定" ? "待定" : "平台账户";
                         const recipient = item.type === "EXTERNAL" ? item.payeeName : targetLinked?.name;
                         const recipientMeta = item.type === "EXTERNAL"
                           ? [item.payeeBank, item.payeeAccount ? maskAccount(item.payeeAccount) : ""].filter(Boolean).join(" · ")
@@ -1293,7 +1301,7 @@ export default function Home() {
                         return <tr key={item.id} className={selectedId === item.id && drawerOpen ? "selected" : ""} onClick={() => openPaymentDetail(item.id)}>
                           <td><b className="business-no">{item.businessNo}</b><span className="subtext">创建于 {item.createdAt.slice(5)}</span></td>
                           <td><span className={`type-badge ${item.type.toLowerCase()}`}>{item.type === "EXTERNAL" ? "对外" : "内部"}</span><span className="date-text">{item.paymentDate}</span></td>
-                          <td><b>{sourceAccount}</b><span className="subtext">{sourceLinked ? `${sourceLinked.bank} · ${maskAccount(sourceLinked.accountNo)}` : "平台账户"}</span></td>
+                          <td><b>{sourceAccount}</b><span className="subtext">{sourceMeta}</span></td>
                           <td><b>{recipient || "—"}</b><span className="subtext truncate">{recipientMeta || item.purpose}</span></td>
                           <td className="amount-cell"><b>{money.format(item.amount)}</b></td>
                           <td><span className={`status-pill ${item.status.toLowerCase()}`}><i />{statusMeta[item.status].short}</span></td>
@@ -1506,9 +1514,10 @@ function PaymentDetail({ payment, accounts, canEdit, canConfirmTransfer, canDele
   const linkedSourceAccount = accountMap.get(payment.accountId ?? 0);
   const recipientAccount = accountMap.get(payment.transferInAccountId ?? 0);
   const sourceAccount = payment.sourceAccountName || linkedSourceAccount?.name || "未填写";
+  const sourceIsPending = !linkedSourceAccount && payment.sourceAccountName === "待定";
   // 详情里展示完整账号，后续执行付款的人需要对照转账。
-  const sourceBank = linkedSourceAccount?.bank || (payment.sourceAccountName ? "平台账户" : "账户信息待补充");
-  const sourceNo = linkedSourceAccount?.accountNo;
+  const sourceBank = linkedSourceAccount?.bank || (sourceIsPending ? "待定" : payment.sourceAccountName ? "平台账户" : "账户信息待补充");
+  const sourceNo = linkedSourceAccount?.accountNo || (sourceIsPending ? "待定" : undefined);
   const progressStatuses: PaymentStatus[] = payment.type === "INTERNAL" ? ["DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "COMPLETED"] : statusOrder;
   const stepIndex = Math.max(0, progressStatuses.indexOf(payment.status));
   const recipient = payment.type === "EXTERNAL" ? payment.payeeName : recipientAccount?.name;
@@ -1837,29 +1846,132 @@ function accountOptionLabel(account: Account) {
   return `${account.name} · ${account.bank} · ${maskAccount(account.accountNo)}${account.active ? "" : " · 已停用"}`;
 }
 
+type ChoiceOption = { value: string; label: string; group?: string };
+
+/** 自定义下拉：避免 Linux/Chromium 原生 select 第一次点击误选第一项，也避免 label 包裹 select 时点箭头会切到下一项。 */
+function ChoiceSelect({ name, value, options, placeholder, icon, disabled, size = "field", onChange }: {
+  name?: string;
+  value: string;
+  options: ChoiceOption[];
+  placeholder?: string;
+  icon?: ReactNode;
+  disabled?: boolean;
+  size?: "field" | "filter";
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuStyle, setMenuStyle] = useState<Record<string, number>>({});
+  const selected = options.find((option) => option.value === value);
+
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const maxHeight = Math.min(320, window.innerHeight - 24);
+    const spaceBelow = window.innerHeight - rect.bottom - 8;
+    const openUp = spaceBelow < 160 && rect.top > spaceBelow;
+    const width = Math.max(rect.width, size === "filter" ? 180 : 240);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    setMenuStyle(openUp
+      ? { left, width, bottom: window.innerHeight - rect.top + 4, maxHeight: Math.min(maxHeight, rect.top - 8) }
+      : { left, width, top: rect.bottom + 4, maxHeight: Math.min(maxHeight, Math.max(120, spaceBelow)) });
+  }, [open, options, size, value]);
+
+  useEffect(() => {
+    if (!open) return;
+    function close() { setOpen(false); }
+    function onPointer(event: MouseEvent) {
+      const target = event.target as Node;
+      if (wrapRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      close();
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") close();
+    }
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [open]);
+
+  const menu = open && !disabled ? createPortal(
+    <div ref={menuRef} className="choice-select-menu" role="listbox" style={{
+      left: menuStyle.left, width: menuStyle.width, top: menuStyle.top, bottom: menuStyle.bottom, maxHeight: menuStyle.maxHeight,
+    }}>
+      {options.map((option, index) => {
+        const showGroup = option.group && option.group !== options[index - 1]?.group;
+        return (
+          <div key={option.value}>
+            {showGroup && <div className="choice-select-group">{option.group}</div>}
+            <button type="button" role="option" aria-selected={option.value === value} className={option.value === value ? "selected" : ""} onMouseDown={(event) => { event.preventDefault(); onChange(option.value); setOpen(false); }}>{option.label}</button>
+          </div>
+        );
+      })}
+      {options.length === 0 && <div className="choice-select-empty">暂无可选项</div>}
+    </div>,
+    document.body,
+  ) : null;
+
+  return (
+    <div className={`choice-select ${size} ${open ? "open" : ""}`} ref={wrapRef}>
+      {name ? <input type="hidden" name={name} value={value} /> : null}
+      <button type="button" ref={triggerRef} className="choice-select-trigger" aria-haspopup="listbox" aria-expanded={open} disabled={disabled} onClick={() => { if (!disabled) setOpen((current) => !current); }}>
+        {icon}
+        <span className={selected ? "" : "placeholder"}>{selected?.label ?? placeholder ?? "请选择"}</span>
+        <ChevronDown size={size === "filter" ? 14 : 15} />
+      </button>
+      {menu}
+    </div>
+  );
+}
+
+function initialSourceSelection(payment?: Payment): SourceAccountSelection {
+  if (payment?.accountId) return payment.accountId;
+  if (payment?.type === "EXTERNAL" && payment.sourceAccountName === "待定") return "PENDING";
+  return "";
+}
+
 function PaymentForm({ formRef, mode, payment, accounts, onDirtyChange, onSubmit, onClose }: { formRef: RefObject<HTMLFormElement | null>; mode: DrawerMode; payment?: Payment; accounts: Account[]; onDirtyChange: (dirty: boolean) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onClose: () => void }) {
   const [type, setType] = useState<PaymentType>(payment?.type ?? "EXTERNAL");
-  const [sourceAccountId, setSourceAccountId] = useState<number | "">(payment?.accountId ?? "");
+  const [sourceAccountId, setSourceAccountId] = useState<SourceAccountSelection>(initialSourceSelection(payment));
   const [transferTargetId, setTransferTargetId] = useState<number | "">(payment?.transferInAccountId ?? "");
+  const selectedSourceAccountId = typeof sourceAccountId === "number" ? sourceAccountId : undefined;
   // 重开编辑时保留本单已选转出/转入账户（含停用），避免对方账户从下拉中消失。
   const selectableAccounts = accounts.filter((account) => (
     account.active
     || account.id === payment?.accountId
     || account.id === payment?.transferInAccountId
   ));
-  const internalTargetAccounts = selectableAccounts.filter((account) => account.id !== sourceAccountId);
-  const sourceMissing = Boolean(sourceAccountId && !selectableAccounts.some((account) => account.id === sourceAccountId));
+  const internalTargetAccounts = selectableAccounts.filter((account) => account.id !== selectedSourceAccountId);
+  const sourceMissing = selectedSourceAccountId !== undefined && !selectableAccounts.some((account) => account.id === selectedSourceAccountId);
   const targetMissing = Boolean(type === "INTERNAL" && transferTargetId && !internalTargetAccounts.some((account) => account.id === transferTargetId));
-  const missingSource = sourceMissing && sourceAccountId !== "" ? accounts.find((account) => account.id === sourceAccountId) : undefined;
+  const missingSource = sourceMissing && selectedSourceAccountId !== undefined ? accounts.find((account) => account.id === selectedSourceAccountId) : undefined;
   const missingTarget = targetMissing && transferTargetId !== "" ? accounts.find((account) => account.id === transferTargetId) : undefined;
+  const sourceOptions: ChoiceOption[] = [
+    ...(type === "EXTERNAL" ? [{ value: "PENDING", label: "待定" }] : []),
+    ...(sourceMissing && selectedSourceAccountId !== undefined ? [{ value: String(selectedSourceAccountId), label: missingSource ? accountOptionLabel(missingSource) : `${payment?.sourceAccountName || `账户 #${selectedSourceAccountId}`} · 当前记录` }] : []),
+    ...selectableAccounts.map((account) => ({ value: String(account.id), label: accountOptionLabel(account), group: "常用银行账户" })),
+  ];
+  const targetOptions: ChoiceOption[] = [
+    ...(targetMissing && transferTargetId !== "" ? [{ value: String(transferTargetId), label: missingTarget ? accountOptionLabel(missingTarget) : `账户 #${transferTargetId} · 当前记录` }] : []),
+    ...internalTargetAccounts.map((account) => ({ value: String(account.id), label: accountOptionLabel(account), group: "常用银行账户" })),
+  ];
   return <form ref={formRef} className="drawer-form" onSubmit={onSubmit} onInput={() => onDirtyChange(true)} onChange={() => onDirtyChange(true)}>
     <div className="panel-header form-header"><div><span className="eyebrow">{mode === "edit-payment" ? "EDIT PAYMENT" : "NEW PAYMENT"}</span><h2>{mode === "edit-payment" ? "编辑付款记录" : "新增付款记录"}</h2><p>{mode === "edit-payment" ? `${payment?.businessNo} · 所有字段与流程状态均可修改` : "填写基础信息后保存，后续可随时继续修改"}</p></div><button type="button" className="icon-button panel-close" onClick={onClose}><X size={19} /></button></div>
     <div className="panel-scroll form-scroll">
-      <div className="form-section"><h3>付款类型</h3><div className="segmented"><label className={type === "EXTERNAL" ? "active" : ""}><input type="radio" name="type" value="EXTERNAL" checked={type === "EXTERNAL"} onChange={() => setType("EXTERNAL")} /><Building2 size={18} /><span><b>对外付款</b><em>转出账户下拉选择，收款方自由填写</em></span></label><label className={type === "INTERNAL" ? "active" : ""}><input type="radio" name="type" value="INTERNAL" checked={type === "INTERNAL"} onChange={() => setType("INTERNAL")} /><ArrowRight size={18} /><span><b>内部转账</b><em>从常用银行账户中选择</em></span></label></div></div>
+      <div className="form-section"><h3>付款类型</h3><div className="segmented"><label className={type === "EXTERNAL" ? "active" : ""}><input type="radio" name="type" value="EXTERNAL" checked={type === "EXTERNAL"} onChange={() => setType("EXTERNAL")} /><Building2 size={18} /><span><b>对外付款</b><em>转出账户可选常用银行或待定，收款方自由填写</em></span></label><label className={type === "INTERNAL" ? "active" : ""}><input type="radio" name="type" value="INTERNAL" checked={type === "INTERNAL"} onChange={() => { setType("INTERNAL"); if (sourceAccountId === "PENDING") setSourceAccountId(""); }} /><ArrowRight size={18} /><span><b>内部转账</b><em>从常用银行账户中选择</em></span></label></div></div>
       <div className="form-section"><h3>通用信息</h3><div className="form-grid">
         <label><span>付款日期 <i>*</i></span><div className="input-wrap"><CalendarDays size={17} /><input required name="paymentDate" type="date" defaultValue={payment?.paymentDate ?? todayISODate()} /></div></label>
         <label><span>付款金额 <i>*</i></span><div className="input-wrap"><CircleDollarSign size={17} /><input required name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" defaultValue={payment?.amount} /></div></label>
-        <label className="full"><span>转出账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><select required name="accountId" value={sourceAccountId} onChange={(event) => { const nextId = Number(event.target.value); setSourceAccountId(nextId); if (transferTargetId === nextId) setTransferTargetId(""); }}><option value="" disabled>选择平台银行账户</option>{sourceMissing && sourceAccountId !== "" && <option value={sourceAccountId}>{missingSource ? accountOptionLabel(missingSource) : `${payment?.sourceAccountName || `账户 #${sourceAccountId}`} · 当前记录`}</option>}<optgroup label="常用银行账户">{selectableAccounts.map((account) => <option key={account.id} value={account.id}>{accountOptionLabel(account)}</option>)}</optgroup></select><ChevronDown size={15} /></div><small className="field-help">{type === "EXTERNAL" ? "对外付款也从平台维护的账户中选择转出账户。" : "内部转账需要关联平台维护的账户。"}</small></label>
+        <div className="field full"><span>转出账户 <i>*</i></span><ChoiceSelect name="accountId" icon={<Landmark size={17} />} value={sourceAccountId === "" ? "" : String(sourceAccountId)} placeholder={type === "EXTERNAL" ? "选择具体账户或待定" : "选择平台银行账户"} options={sourceOptions} onChange={(value) => { const nextId: SourceAccountSelection = value === "PENDING" ? "PENDING" : value ? Number(value) : ""; setSourceAccountId(nextId); if (typeof nextId === "number" && transferTargetId === nextId) setTransferTargetId(""); onDirtyChange(true); }} /><small className="field-help">{type === "EXTERNAL" ? "对外付款可选择平台账户，也可以先标记为待定，后续补充。" : "内部转账需要关联平台维护的账户。"}</small></div>
         <label className="full"><span>付款用途 <i>*</i></span><div className="input-wrap align-start"><FileText size={17} /><textarea required name="purpose" rows={2} placeholder="简要说明这笔付款的业务用途" defaultValue={payment?.purpose} /></div></label>
         {mode === "edit-payment" && <label className="full"><span>流程状态 <i>*</i></span><div className="input-wrap"><RotateCcw size={17} /><select required name="status" defaultValue={payment?.status}>{statusOrder.map((status) => <option key={status} value={status}>{statusMeta[status].label}</option>)}</select><ChevronDown size={15} /></div><small className="field-help">可直接切换到任意状态，修改会写入操作记录。</small></label>}
       </div></div>
@@ -1867,7 +1979,7 @@ function PaymentForm({ formRef, mode, payment, accounts, onDirtyChange, onSubmit
         <label className="full"><span>收款方名称 <i>*</i></span><div className="input-wrap"><Building2 size={17} /><input required name="payeeName" placeholder="请输入完整企业或个人名称" defaultValue={payment?.payeeName} /></div></label>
         <label><span>收款银行 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><input required name="payeeBank" placeholder="银行及开户支行" defaultValue={payment?.payeeBank} /></div></label>
         <label><span>收款账号 <i>*</i></span><div className="input-wrap"><CreditCard size={17} /><input required name="payeeAccount" inputMode="numeric" placeholder="请输入银行账号" defaultValue={payment?.payeeAccount} /></div></label>
-      </div></div> : <div className="form-section account-entry-section"><div className="form-section-heading"><div><h3>内部转入账户</h3><p>从平台维护的常用银行账户中选择；重开本单时会保留已选对方账户。</p></div><span className="entry-mode internal">下拉选择</span></div><label><span>转入账户 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><select required name="transferInAccountId" value={transferTargetId} onChange={(event) => setTransferTargetId(Number(event.target.value))}><option value="" disabled>{sourceAccountId ? "选择转入账户" : "请先选择转出账户"}</option>{targetMissing && transferTargetId !== "" && <option value={transferTargetId}>{missingTarget ? accountOptionLabel(missingTarget) : `账户 #${transferTargetId} · 当前记录`}</option>}<optgroup label="常用银行账户">{internalTargetAccounts.map((account) => <option key={account.id} value={account.id}>{accountOptionLabel(account)}</option>)}</optgroup></select><ChevronDown size={15} /></div><small className="field-help">已自动排除当前转出账户；已保存的对方账户始终可见。</small></label></div>}
+      </div></div> : <div className="form-section account-entry-section"><div className="form-section-heading"><div><h3>内部转入账户</h3><p>从平台维护的常用银行账户中选择；重开本单时会保留已选对方账户。</p></div><span className="entry-mode internal">下拉选择</span></div><div className="field"><span>转入账户 <i>*</i></span><ChoiceSelect name="transferInAccountId" icon={<Landmark size={17} />} value={transferTargetId === "" ? "" : String(transferTargetId)} placeholder={sourceAccountId ? "选择转入账户" : "请先选择转出账户"} options={targetOptions} onChange={(value) => { setTransferTargetId(value ? Number(value) : ""); onDirtyChange(true); }} /><small className="field-help">已自动排除当前转出账户；已保存的对方账户始终可见。</small></div></div>}
       <div className="form-section"><label><span>备注</span><div className="input-wrap align-start"><Pencil size={17} /><textarea name="note" rows={3} placeholder="选填，可补充付款要求或注意事项" defaultValue={payment?.note} /></div></label></div>
       <div className="security-note"><ShieldCheck size={18} /><span><b>信息安全</b><em>请勿填写网银密码、U 盾密码或短信验证码。</em></span></div>
     </div>
@@ -1912,8 +2024,8 @@ function AccountForm({ account, mode, users, onSubmit, onClose }: { account?: Ac
         <label className="full"><span>银行账号 <i>*</i></span><div className="input-wrap"><CreditCard size={17} /><input required name="accountNo" defaultValue={account?.accountNo} placeholder="请输入银行账号" /></div></label>
       </div></div>
       <div className="form-section"><h3>U 盾保管</h3><div className="form-grid">
-        <label><span>转账盾保管人 <i>*</i></span><div className="input-wrap"><UserRound size={17} /><select required name="transferKeeper" defaultValue={account?.transferKeeper ?? ""}><option value="" disabled>选择成员</option>{users.map((user) => <option key={user}>{user}</option>)}</select><ChevronDown size={15} /></div></label>
-        <label><span>授权盾保管人 <i>*</i></span><div className="input-wrap"><ShieldCheck size={17} /><select required name="authKeeper" defaultValue={account?.authKeeper ?? ""}><option value="" disabled>选择成员</option>{users.map((user) => <option key={user}>{user}</option>)}</select><ChevronDown size={15} /></div></label>
+        <label><span>转账盾保管人 <i>*</i></span><div className="input-wrap"><UserRound size={17} /><select required name="transferKeeper" defaultValue={account?.transferKeeper ?? ""}><option value="" hidden>选择成员</option>{users.map((user) => <option key={user}>{user}</option>)}</select><ChevronDown size={15} /></div></label>
+        <label><span>授权盾保管人 <i>*</i></span><div className="input-wrap"><ShieldCheck size={17} /><select required name="authKeeper" defaultValue={account?.authKeeper ?? ""}><option value="" hidden>选择成员</option>{users.map((user) => <option key={user}>{user}</option>)}</select><ChevronDown size={15} /></div></label>
       </div></div>
       <div className="form-section"><label><span>备注</span><div className="input-wrap align-start"><Pencil size={17} /><textarea name="note" rows={3} defaultValue={account?.note} placeholder="账户用途或其他说明" /></div></label></div>
       {mode === "edit-account" && <label className="switch-row"><span><b>启用账户</b><em>停用后不可用于新付款，历史记录不受影响</em></span><input type="checkbox" name="active" defaultChecked={account?.active} /></label>}

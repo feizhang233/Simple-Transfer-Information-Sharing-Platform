@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+test("keeps pending source account, custom bank picker and full-height drawer wired", async () => {
+  const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(css, /\.payment-side-drawer \{[^}]*top: 0/);
+  assert.match(css, /\.payment-side-drawer \{[^}]*height: 100dvh/);
+  assert.match(css, /\.choice-select-menu/);
+  assert.match(css, /\.choice-select-trigger/);
+});
+
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
@@ -67,7 +75,13 @@ test("keeps login, IAM and database actions wired to the API", async () => {
   assert.match(page, /route-card-payee/);
   assert.match(page, /className="account-no"/);
   assert.doesNotMatch(page.slice(page.indexOf("function PaymentDetail"), page.indexOf("function lastMonthParts")), /maskAccount/);
-  assert.match(page, /对外付款也从平台维护的账户中选择转出账户/);
+  assert.match(page, /对外付款可选择平台账户，也可以先标记为待定/);
+  assert.match(page, /value: "PENDING"/);
+  assert.match(page, /label: "待定"/);
+  assert.match(page, /function ChoiceSelect/);
+  assert.match(page, /function initialSourceSelection/);
+  assert.match(page, /sourceIsPending \? null/);
+  assert.match(page, /sourceAccountName === "待定"/);
   assert.match(page, /name="status"/);
   assert.match(page, /skip_receipt/);
   assert.match(page, /跳过 PDF 并完成/);
