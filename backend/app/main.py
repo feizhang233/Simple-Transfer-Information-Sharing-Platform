@@ -30,9 +30,12 @@ from .config import get_settings
 from .database import Base, SessionLocal, engine, get_db
 from .database_io import database_export, import_database
 from .migrations import migrate_legacy_user_schema, migrate_payment_flexibility_schema
-from .models import BankAccount, OperationLog, Payment, Receipt, User
+from .models import AccountBalanceSnapshot, BankAccount, OperationLog, Payment, Receipt, User
 from .schemas import (
     AccountCreate,
+    AccountBalanceBatchUpdate,
+    AccountBalanceDateSummary,
+    AccountBalanceOut,
     AccountOut,
     AccountUpdate,
     ArchiveCreate,
@@ -258,8 +261,119 @@ def delete_account(account_id: int, current_user: User = Depends(require_roles(R
     used = db.scalar(select(func.count(Payment.id)).where(or_(Payment.account_id == account_id, Payment.transfer_in_account_id == account_id)))
     if used:
         raise HTTPException(409, "账户已被付款记录使用，请改为停用")
+    balance_records = db.scalar(select(func.count(AccountBalanceSnapshot.id)).where(AccountBalanceSnapshot.account_id == account_id))
+    if balance_records:
+        raise HTTPException(409, "账户已有余额快照，请改为停用以保留历史记录")
     db.delete(account)
     db.commit()
+
+
+@app.get("/api/account-balances/dates", response_model=list[AccountBalanceDateSummary])
+def list_account_balance_dates(
+    current_user: ReadyUser,
+    limit: int = 12,
+    db: Session = Depends(get_db),
+):
+    safe_limit = max(1, min(limit, 36))
+    rows = db.execute(
+        select(
+            AccountBalanceSnapshot.snapshot_date,
+            func.count(AccountBalanceSnapshot.id),
+            func.sum(AccountBalanceSnapshot.balance),
+            func.max(AccountBalanceSnapshot.updated_at),
+        )
+        .group_by(AccountBalanceSnapshot.snapshot_date)
+        .order_by(AccountBalanceSnapshot.snapshot_date.desc())
+        .limit(safe_limit)
+    ).all()
+    return [
+        AccountBalanceDateSummary(
+            snapshot_date=snapshot_date,
+            recorded_count=int(recorded_count),
+            total_balance=total_balance or Decimal("0"),
+            updated_at=updated_at,
+        )
+        for snapshot_date, recorded_count, total_balance, updated_at in rows
+    ]
+
+
+@app.get("/api/account-balances", response_model=list[AccountBalanceOut])
+def list_account_balances(
+    snapshot_date: date,
+    current_user: ReadyUser,
+    db: Session = Depends(get_db),
+):
+    return list(db.scalars(
+        select(AccountBalanceSnapshot)
+        .where(AccountBalanceSnapshot.snapshot_date == snapshot_date)
+        .order_by(AccountBalanceSnapshot.account_id)
+    ))
+
+
+@app.put("/api/account-balances/{snapshot_date}", response_model=list[AccountBalanceOut])
+def update_account_balances(
+    snapshot_date: date,
+    payload: AccountBalanceBatchUpdate,
+    current_user: User = Depends(require_roles(ROLE_REVIEWER)),
+    db: Session = Depends(get_db),
+):
+    if snapshot_date > date.today():
+        raise HTTPException(422, "统计日期不能晚于今天")
+
+    account_ids = [item.account_id for item in payload.balances]
+    accounts = {
+        item.id: item
+        for item in db.scalars(select(BankAccount).where(BankAccount.id.in_(account_ids)))
+    }
+    missing_ids = [account_id for account_id in account_ids if account_id not in accounts]
+    if missing_ids:
+        raise HTTPException(404, f"银行账户不存在：{missing_ids[0]}")
+
+    existing = {
+        item.account_id: item
+        for item in db.scalars(
+            select(AccountBalanceSnapshot).where(
+                AccountBalanceSnapshot.snapshot_date == snapshot_date,
+                AccountBalanceSnapshot.account_id.in_(account_ids),
+            )
+        )
+    }
+
+    for item in payload.balances:
+        record = existing.get(item.account_id)
+        if not accounts[item.account_id].active and record is None:
+            raise HTTPException(409, f"账户“{accounts[item.account_id].name}”已停用，不能新增余额快照")
+        if record is not None and (
+            item.expected_updated_at is None
+            or record.updated_at != item.expected_updated_at.replace(tzinfo=None)
+        ):
+            raise HTTPException(409, f"账户“{accounts[item.account_id].name}”的余额已被他人更新，请刷新后重试")
+
+    now = datetime.now()
+    for item in payload.balances:
+        record = existing.get(item.account_id)
+        if record is None:
+            record = AccountBalanceSnapshot(
+                account_id=item.account_id,
+                snapshot_date=snapshot_date,
+                balance=item.balance,
+                created_by=current_user.name,
+                updated_by=current_user.name,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(record)
+        else:
+            record.balance = item.balance
+            record.updated_by = current_user.name
+            record.updated_at = now
+
+    db.commit()
+    return list(db.scalars(
+        select(AccountBalanceSnapshot)
+        .where(AccountBalanceSnapshot.snapshot_date == snapshot_date)
+        .order_by(AccountBalanceSnapshot.account_id)
+    ))
 
 
 def _text_tokens(value: str | None) -> list[str]:

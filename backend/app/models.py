@@ -46,6 +46,25 @@ class BankAccount(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
+class AccountBalanceSnapshot(Base):
+    __tablename__ = "account_balance_snapshots"
+    __table_args__ = (
+        UniqueConstraint("account_id", "snapshot_date", name="ux_account_balance_account_date"),
+        Index("ix_account_balance_snapshot_date", "snapshot_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("bank_accounts.id", ondelete="RESTRICT"), index=True)
+    snapshot_date: Mapped[date] = mapped_column(Date)
+    balance: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    created_by: Mapped[str] = mapped_column(String(40))
+    updated_by: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    account: Mapped[BankAccount] = relationship()
+
+
 class Payment(Base):
     __tablename__ = "payments"
     __table_args__ = (

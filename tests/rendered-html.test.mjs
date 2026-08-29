@@ -93,5 +93,13 @@ test("keeps login, IAM and database actions wired to the API", async () => {
   assert.match(page, /按付款类型/);
   assert.match(page, /每月 10 日/);
   assert.match(page, /page === "archives"/);
+  assert.match(page, /账户余额快照/);
+  assert.match(page, /\/account-balances/);
+  assert.match(page, /保存本日余额/);
+  assert.match(page, /expected_updated_at/);
+  assert.match(page, /BalanceUnsavedDialog/);
+  assert.match(page, /资金管理/);
+  assert.match(page, /noValidate/);
+  assert.doesNotMatch(page, /window\.(?:alert|confirm|prompt)\(/);
   assert.match(layout, /款序 · 共享付款台/);
 });

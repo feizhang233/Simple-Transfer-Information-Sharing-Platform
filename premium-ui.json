@@ -1,0 +1,17 @@
+{
+  "profile": "product-admin",
+  "sourceRoots": ["app"],
+  "locale": "zh-CN",
+  "canonicalMap": "UX-CONTRACT.md",
+  "requiredCapabilities": ["Select/Listbox", "Date", "Form", "Scrollbar", "Toast", "CRUD"],
+  "ownership": {
+    "Select/Listbox": "native",
+    "Date": "native"
+  },
+  "requiredCommands": [],
+  "commands": {},
+  "evidence": {
+    "crudFullFlow": "backend/tests/test_account_balances.py",
+    "failurePaths": "backend/tests/test_account_balances.py"
+  }
+}

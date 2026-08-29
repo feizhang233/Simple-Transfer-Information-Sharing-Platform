@@ -20,6 +20,7 @@ import {
   Eye,
   FileText,
   Filter,
+  History,
   Landmark,
   LayoutDashboard,
   Menu,
@@ -28,6 +29,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Save,
   Search,
   ShieldCheck,
   Trash2,
@@ -40,7 +42,7 @@ import {
 import { FormEvent, ReactNode, RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-type Page = "dashboard" | "payments" | "archives" | "accounts";
+type Page = "dashboard" | "payments" | "archives" | "balances" | "accounts";
 type ArchivePeriodType = "MONTH" | "QUARTER" | "YEAR" | "CUSTOM";
 type ArchiveSource = "AUTO" | "MANUAL";
 type PaymentType = "EXTERNAL" | "INTERNAL";
@@ -70,6 +72,7 @@ type NotificationItem = {
   isMine: boolean;
   unread: boolean;
 };
+type PendingReceiptDelete = { paymentId: number; receiptId: number; filename: string };
 
 type AppUser = {
   id: number;
@@ -89,6 +92,24 @@ type Account = {
   authKeeper: string;
   note: string;
   active: boolean;
+};
+
+type AccountBalanceSnapshot = {
+  id: number;
+  accountId: number;
+  snapshotDate: string;
+  balance: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type AccountBalanceDateSummary = {
+  snapshotDate: string;
+  recordedCount: number;
+  totalBalance: number;
+  updatedAt: string;
 };
 
 type Receipt = {
@@ -244,6 +265,28 @@ function apiAccount(item: Record<string, unknown>): Account {
   };
 }
 
+function apiAccountBalance(item: Record<string, unknown>): AccountBalanceSnapshot {
+  return {
+    id: Number(item.id),
+    accountId: Number(item.account_id),
+    snapshotDate: String(item.snapshot_date),
+    balance: String(item.balance),
+    createdBy: String(item.created_by),
+    updatedBy: String(item.updated_by),
+    createdAt: String(item.created_at),
+    updatedAt: String(item.updated_at),
+  };
+}
+
+function apiAccountBalanceDate(item: Record<string, unknown>): AccountBalanceDateSummary {
+  return {
+    snapshotDate: String(item.snapshot_date),
+    recordedCount: Number(item.recorded_count),
+    totalBalance: Number(item.total_balance),
+    updatedAt: String(item.updated_at),
+  };
+}
+
 function isPdfFile(file: File) {
   const type = (file.type || "").toLowerCase();
   return type === "application/pdf" || type === "application/x-pdf" || file.name.toLowerCase().endsWith(".pdf");
@@ -356,6 +399,10 @@ export default function Home() {
   const [authLoading, setAuthLoading] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
+  const [balanceDirty, setBalanceDirty] = useState(false);
+  const [pendingBalancePage, setPendingBalancePage] = useState<Page | null>(null);
+  const [importConfirmOpen, setImportConfirmOpen] = useState(false);
+  const [importingDatabase, setImportingDatabase] = useState(false);
   const [activeStatus, setActiveStatus] = useState<StatusFilter>("PENDING");
   const [typeFilter, setTypeFilter] = useState<PaymentType | "ALL">("ALL");
   const [accountFilter, setAccountFilter] = useState<number | "ALL">("ALL");
@@ -373,6 +420,8 @@ export default function Home() {
   const [formDirty, setFormDirty] = useState(false);
   const [pendingNav, setPendingNav] = useState<PendingNav | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [pendingReceiptDelete, setPendingReceiptDelete] = useState<PendingReceiptDelete | null>(null);
+  const [deletingReceipt, setDeletingReceipt] = useState(false);
   const [action, setAction] = useState<ActionType>(null);
   const [toast, setToast] = useState("");
   const [notificationOpen, setNotificationOpen] = useState(false);
@@ -428,31 +477,19 @@ export default function Home() {
   // 文本筛选防抖：输入为空时立即恢复完整列表，有内容时延迟匹配，避免频繁重算。
   useEffect(() => {
     const keyword = searchInput.trim();
-    if (!keyword) {
-      setSearch("");
-      return;
-    }
-    const timer = window.setTimeout(() => setSearch(searchInput), 300);
+    const timer = window.setTimeout(() => setSearch(keyword ? searchInput : ""), keyword ? 300 : 0);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
   useEffect(() => {
     const value = payeeInput.trim();
-    if (!value) {
-      setPayeeFilter("");
-      return;
-    }
-    const timer = window.setTimeout(() => setPayeeFilter(payeeInput), 300);
+    const timer = window.setTimeout(() => setPayeeFilter(value ? payeeInput : ""), value ? 300 : 0);
     return () => window.clearTimeout(timer);
   }, [payeeInput]);
 
   useEffect(() => {
     const value = companyInput.trim();
-    if (!value) {
-      setCompanyFilter("");
-      return;
-    }
-    const timer = window.setTimeout(() => setCompanyFilter(companyInput), 300);
+    const timer = window.setTimeout(() => setCompanyFilter(value ? companyInput : ""), value ? 300 : 0);
     return () => window.clearTimeout(timer);
   }, [companyInput]);
 
@@ -509,15 +546,18 @@ export default function Home() {
   const actionRef = useRef(action);
   const drawerModeRef = useRef(drawerMode);
   const authTokenRef = useRef(authToken);
-  formDirtyRef.current = formDirty;
-  actionRef.current = action;
-  drawerModeRef.current = drawerMode;
-  authTokenRef.current = authToken;
+
+  useEffect(() => {
+    formDirtyRef.current = formDirty;
+    actionRef.current = action;
+    drawerModeRef.current = drawerMode;
+    authTokenRef.current = authToken;
+  }, [formDirty, action, drawerMode, authToken]);
 
   function notifyWorkspaceChanged() {
     try {
       const channel = new BroadcastChannel("kuanxu_workspace_sync");
-      channel.postMessage({ type: "refresh", at: Date.now() });
+      channel.postMessage({ type: "refresh" });
       channel.close();
     } catch {
       // BroadcastChannel 不可用时忽略，轮询仍会兜底。
@@ -538,16 +578,19 @@ export default function Home() {
   }
 
   useEffect(() => {
-    if (!notificationStorageKey) {
-      setReadNotificationIds(new Set());
-      return;
-    }
-    const raw = window.localStorage.getItem(notificationStorageKey);
-    try {
-      setReadNotificationIds(new Set(raw ? JSON.parse(raw) as string[] : []));
-    } catch {
-      setReadNotificationIds(new Set());
-    }
+    const timer = window.setTimeout(() => {
+      if (!notificationStorageKey) {
+        setReadNotificationIds(new Set());
+        return;
+      }
+      const raw = window.localStorage.getItem(notificationStorageKey);
+      try {
+        setReadNotificationIds(new Set(raw ? JSON.parse(raw) as string[] : []));
+      } catch {
+        setReadNotificationIds(new Set());
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [notificationStorageKey]);
 
   useEffect(() => {
@@ -559,26 +602,38 @@ export default function Home() {
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [notificationOpen]);
 
+  const currentUserId = currentUser?.id;
+
   // 跨标签 / 多用户实时性：轮询 + 页面可见时刷新 + 同浏览器 BroadcastChannel。
   useEffect(() => {
-    if (!authToken || !currentUser) return;
+    if (!authToken || !currentUserId) return;
+    async function refreshWorkspaceForSync() {
+      const token = authTokenRef.current;
+      if (!token || formDirtyRef.current || actionRef.current) return;
+      if (drawerModeRef.current === "new-payment" || drawerModeRef.current === "edit-payment") return;
+      try {
+        await loadWorkspace(token);
+      } catch {
+        // 网络抖动时静默失败，下一轮轮询会重试。
+      }
+    }
     const pollMs = 10_000;
     const timer = window.setInterval(() => {
-      void silentRefreshWorkspace();
+      void refreshWorkspaceForSync();
     }, pollMs);
 
     function onVisible() {
-      if (document.visibilityState === "visible") void silentRefreshWorkspace();
+      if (document.visibilityState === "visible") void refreshWorkspaceForSync();
     }
     function onFocus() {
-      void silentRefreshWorkspace();
+      void refreshWorkspaceForSync();
     }
 
     let channel: BroadcastChannel | null = null;
     try {
       channel = new BroadcastChannel("kuanxu_workspace_sync");
       channel.onmessage = (event) => {
-        if (event.data?.type === "refresh") void silentRefreshWorkspace();
+        if (event.data?.type === "refresh") void refreshWorkspaceForSync();
       };
     } catch {
       channel = null;
@@ -592,7 +647,7 @@ export default function Home() {
       window.removeEventListener("focus", onFocus);
       channel?.close();
     };
-  }, [authToken, currentUser?.id]);
+  }, [authToken, currentUserId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -668,6 +723,10 @@ export default function Home() {
   }
 
   function navigate(next: Page, status: StatusFilter = "PENDING") {
+    if (page === "balances" && next !== "balances" && balanceDirty) {
+      setPendingBalancePage(next);
+      return;
+    }
     setPage(next);
     setActiveStatus(status);
     setDrawerMode("detail");
@@ -994,7 +1053,7 @@ export default function Home() {
     }
   }
 
-  async function deleteReceipt(receiptId: number) {
+  function requestDeleteReceipt(receiptId: number) {
     if (!selected || !authToken) return;
     if (!canEditPaymentRecord(currentUser, selected)) {
       notify(selected.status === "COMPLETED" ? "已完成的付款仅 FEIZHANG 可以删除附件" : "没有删除附件权限");
@@ -1006,15 +1065,23 @@ export default function Home() {
       void silentRefreshWorkspace();
       return;
     }
-    if (!window.confirm(`确定删除附件「${target.filename}」吗？删除后可在操作记录中查看痕迹。`)) return;
+    setPendingReceiptDelete({ paymentId: selected.id, receiptId, filename: target.filename });
+  }
+
+  async function deleteReceipt() {
+    if (!pendingReceiptDelete || deletingReceipt) return;
+    setDeletingReceipt(true);
     try {
-      const response = await apiRequest<Record<string, unknown>>(`/payments/${selected.id}/receipts/${receiptId}`, authToken, { method: "DELETE" });
+      const response = await apiRequest<Record<string, unknown>>(`/payments/${pendingReceiptDelete.paymentId}/receipts/${pendingReceiptDelete.receiptId}`, authToken, { method: "DELETE" });
       replacePayment(response);
       notifyWorkspaceChanged();
       notify("PDF 已删除，删除记录已保留");
+      setPendingReceiptDelete(null);
     } catch (error) {
       notify(error instanceof Error ? error.message : "删除 PDF 失败");
       void silentRefreshWorkspace();
+    } finally {
+      setDeletingReceipt(false);
     }
   }
 
@@ -1121,22 +1188,44 @@ export default function Home() {
     notify("数据库数据已导出（不含密码和 PDF 文件）");
   }
 
-  async function importDatabase() {
+  function requestImportDatabase() {
     const file = databaseFileRef.current?.files?.[0];
     if (!file) return notify("请选择平台导出的 JSON 文件");
-    if (!window.confirm("导入会覆盖现有账户、付款和操作记录，PDF 文件不会被导入。是否继续？")) return;
+    setImportConfirmOpen(true);
+  }
+
+  async function importDatabase() {
+    const file = databaseFileRef.current?.files?.[0];
+    if (!file || importingDatabase) return;
+    setImportingDatabase(true);
     try {
       const body = new FormData();
       body.append("file", file); body.append("confirm_replace", "true");
-      const result = await apiRequest<{ accounts: number; payments: number }>("/database/import", authToken, { method: "POST", body });
+      const result = await apiRequest<{ accounts: number; account_balances: number; payments: number }>("/database/import", authToken, { method: "POST", body });
       await loadWorkspace(authToken);
-      notify(`数据库已导入：${result.accounts} 个账户、${result.payments} 笔付款`);
+      notify(`数据库已导入：${result.accounts} 个账户、${result.account_balances} 条余额快照、${result.payments} 笔付款`);
+      setImportConfirmOpen(false);
     } catch (error) {
       notify(error instanceof Error ? error.message : "数据库导入失败");
+    } finally {
+      setImportingDatabase(false);
+      if (databaseFileRef.current) databaseFileRef.current.value = "";
     }
   }
 
-  const pageTitle = page === "dashboard" ? "首页工作台" : page === "payments" ? "付款记录" : page === "archives" ? "月度归档" : "银行账户设置";
+  const pageTitle = page === "dashboard"
+    ? "首页工作台"
+    : page === "payments"
+      ? "付款记录"
+      : page === "archives"
+        ? "月度归档"
+        : page === "balances"
+          ? "账户余额快照"
+          : "银行账户设置";
+
+  useEffect(() => {
+    document.title = `${pageTitle} · 款序`;
+  }, [pageTitle]);
 
   if (authLoading) {
     return <main className="login-shell"><div className="login-card loading-card"><span className="brand-mark"><WalletCards size={21} /></span><h1>正在连接付款平台</h1><p>正在验证登录状态并加载工作区…</p></div></main>;
@@ -1163,7 +1252,11 @@ export default function Home() {
             <button className={page === "payments" ? "active" : ""} onClick={() => navigate("payments")}><CreditCard size={19} /><span>付款记录</span><em>{counts.DRAFT + counts.WAITING_TRANSFER + counts.WAITING_AUTHORIZATION + counts.WAITING_PDF}</em></button>
             <button className={page === "archives" ? "active" : ""} onClick={() => navigate("archives")}><CalendarRange size={19} /><span>月度归档</span></button>
           </div>
-          <button className={page === "accounts" ? "active" : ""} onClick={() => navigate("accounts")}><Landmark size={19} /><span>银行账户设置</span></button>
+          <div className="nav-group">
+            <span className="nav-group-label">资金管理</span>
+            <button className={page === "balances" ? "active" : ""} onClick={() => navigate("balances")}><CircleDollarSign size={19} /><span>账户余额快照</span></button>
+            <button className={page === "accounts" ? "active" : ""} onClick={() => navigate("accounts")}><Landmark size={19} /><span>银行账户设置</span></button>
+          </div>
         </nav>
         <div className="side-summary">
           <div className="side-summary-icon"><ShieldCheck size={18} /></div>
@@ -1184,6 +1277,7 @@ export default function Home() {
           <div className="breadcrumbs">
             <span>款序</span><ChevronRight size={14} />
             {(page === "payments" || page === "archives") && <><span>付款管理</span><ChevronRight size={14} /></>}
+            {(page === "balances" || page === "accounts") && <><span>资金管理</span><ChevronRight size={14} /></>}
             <b>{pageTitle}</b>
           </div>
           <div className="top-actions">
@@ -1331,7 +1425,7 @@ export default function Home() {
                       onEdit={openEditPayment}
                       onDeleteDraft={() => setDeleteConfirmOpen(true)}
                       onAction={setAction}
-                      onDeleteReceipt={deleteReceipt}
+                      onDeleteReceipt={requestDeleteReceipt}
                       onPreview={(receipt) => previewFile(`/payments/${selected.id}/receipts/${receipt.id}/preview`)}
                       onDownload={(receipt) => downloadFile(`/payments/${selected.id}/receipts/${receipt.id}/download`, receipt.filename)}
                     />
@@ -1369,8 +1463,19 @@ export default function Home() {
           <ArchivesPage token={authToken} onNotify={notify} onDownload={downloadFile} />
         )}
 
+        {page === "balances" && (
+          <BalanceSnapshotsPage
+            token={authToken}
+            accounts={accounts}
+            canManage={canReview}
+            onNotify={notify}
+            onDirtyChange={setBalanceDirty}
+            onWorkspaceChanged={notifyWorkspaceChanged}
+          />
+        )}
+
         {page === "accounts" && (
-          <AccountsPage accounts={accounts} payments={payments} users={teamUsers.map((user) => user.name)} canManage={canReview} onCreate={() => { setAccountEditingId(null); setDrawerMode("new-account"); }} onEdit={(id) => { setAccountEditingId(id); setDrawerMode("edit-account"); }} onToggle={toggleAccount} onExportDatabase={exportDatabase} onImportDatabase={importDatabase} databaseFileRef={databaseFileRef} drawerMode={drawerMode} editingId={accountEditingId} onSubmit={handleAccountSubmit} onClose={() => setDrawerMode("detail")} />
+          <AccountsPage accounts={accounts} payments={payments} users={teamUsers.map((user) => user.name)} canManage={canReview} onCreate={() => { setAccountEditingId(null); setDrawerMode("new-account"); }} onEdit={(id) => { setAccountEditingId(id); setDrawerMode("edit-account"); }} onToggle={toggleAccount} onExportDatabase={exportDatabase} onImportDatabase={requestImportDatabase} databaseFileRef={databaseFileRef} drawerMode={drawerMode} editingId={accountEditingId} onSubmit={handleAccountSubmit} onClose={() => setDrawerMode("detail")} />
         )}
       </section>
 
@@ -1390,6 +1495,43 @@ export default function Home() {
           danger
           onCancel={() => setDeleteConfirmOpen(false)}
           onConfirm={deleteDraftPayment}
+        />
+      )}
+      {pendingReceiptDelete && (
+        <ConfirmDialog
+          title="删除 PDF 回单"
+          description={`确定删除附件“${pendingReceiptDelete.filename}”吗？文件将不再显示，但删除人、时间和文件名会保留在操作记录中。`}
+          confirmLabel={deletingReceipt ? "正在删除…" : "删除 PDF"}
+          danger
+          busy={deletingReceipt}
+          onCancel={() => setPendingReceiptDelete(null)}
+          onConfirm={() => void deleteReceipt()}
+        />
+      )}
+      {pendingBalancePage && (
+        <BalanceUnsavedDialog
+          onKeepEditing={() => setPendingBalancePage(null)}
+          onDiscard={() => {
+            const next = pendingBalancePage;
+            setPendingBalancePage(null);
+            setBalanceDirty(false);
+            setPage(next);
+          }}
+        />
+      )}
+      {importConfirmOpen && (
+        <ConfirmDialog
+          title="覆盖导入数据库"
+          description="导入会替换现有账户、余额快照、付款和操作记录；用户密码、登录会话与 PDF 文件不会被导入。请先确认已在仓库外完成备份。"
+          confirmLabel={importingDatabase ? "正在导入…" : "确认覆盖导入"}
+          icon={<Upload size={23} />}
+          busy={importingDatabase}
+          onCancel={() => {
+            if (importingDatabase) return;
+            setImportConfirmOpen(false);
+            if (databaseFileRef.current) databaseFileRef.current.value = "";
+          }}
+          onConfirm={() => void importDatabase()}
         />
       )}
       {profileOpen && <ProfileDialog user={currentUser} onClose={() => currentUser.must_change_password ? undefined : setProfileOpen(false)} onSubmit={handleProfileSubmit} onLogout={handleLogout} />}
@@ -1669,23 +1811,25 @@ function ArchivesPage({ token, onNotify, onDownload }: { token: string; onNotify
     const current = new Date().getFullYear();
     return Array.from({ length: current - 2019 }, (_, index) => current - index);
   }, []);
-
-  async function loadArchives() {
-    const items = await apiRequest<Record<string, unknown>[]>("/archives", token);
-    setArchives(items.map(apiArchive));
-  }
+  const archiveNotifyRef = useRef(onNotify);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    loadArchives()
+    archiveNotifyRef.current = onNotify;
+  }, [onNotify]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiRequest<Record<string, unknown>[]>("/archives", token, { signal: controller.signal })
+      .then((items) => {
+        if (!controller.signal.aborted) setArchives(items.map(apiArchive));
+      })
       .catch((error) => {
-        if (!cancelled) onNotify(error instanceof Error ? error.message : "加载归档失败");
+        if (!controller.signal.aborted) archiveNotifyRef.current(error instanceof Error ? error.message : "加载归档失败");
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => controller.abort();
   }, [token]);
 
   async function handleGenerate() {
@@ -1911,7 +2055,14 @@ function ChoiceSelect({ name, value, options, placeholder, icon, disabled, size 
         return (
           <div key={option.value}>
             {showGroup && <div className="choice-select-group">{option.group}</div>}
-            <button type="button" role="option" aria-selected={option.value === value} className={option.value === value ? "selected" : ""} onMouseDown={(event) => { event.preventDefault(); onChange(option.value); setOpen(false); }}>{option.label}</button>
+            <button
+              type="button"
+              role="option"
+              aria-selected={option.value === value}
+              className={option.value === value ? "selected" : ""}
+              onMouseDown={(event) => { event.preventDefault(); onChange(option.value); setOpen(false); }}
+              onClick={(event) => { if (event.detail === 0) { onChange(option.value); setOpen(false); } }}
+            >{option.label}</button>
           </div>
         );
       })}
@@ -1964,7 +2115,7 @@ function PaymentForm({ formRef, mode, payment, accounts, onDirtyChange, onSubmit
     ...(targetMissing && transferTargetId !== "" ? [{ value: String(transferTargetId), label: missingTarget ? accountOptionLabel(missingTarget) : `账户 #${transferTargetId} · 当前记录` }] : []),
     ...internalTargetAccounts.map((account) => ({ value: String(account.id), label: accountOptionLabel(account), group: "常用银行账户" })),
   ];
-  return <form ref={formRef} className="drawer-form" onSubmit={onSubmit} onInput={() => onDirtyChange(true)} onChange={() => onDirtyChange(true)}>
+  return <form ref={formRef} className="drawer-form" noValidate onSubmit={onSubmit} onInput={() => onDirtyChange(true)} onChange={() => onDirtyChange(true)}>
     <div className="panel-header form-header"><div><span className="eyebrow">{mode === "edit-payment" ? "EDIT PAYMENT" : "NEW PAYMENT"}</span><h2>{mode === "edit-payment" ? "编辑付款记录" : "新增付款记录"}</h2><p>{mode === "edit-payment" ? `${payment?.businessNo} · 所有字段与流程状态均可修改` : "填写基础信息后保存，后续可随时继续修改"}</p></div><button type="button" className="icon-button panel-close" onClick={onClose}><X size={19} /></button></div>
     <div className="panel-scroll form-scroll">
       <div className="form-section"><h3>付款类型</h3><div className="segmented"><label className={type === "EXTERNAL" ? "active" : ""}><input type="radio" name="type" value="EXTERNAL" checked={type === "EXTERNAL"} onChange={() => setType("EXTERNAL")} /><Building2 size={18} /><span><b>对外付款</b><em>转出账户可选常用银行或待定，收款方自由填写</em></span></label><label className={type === "INTERNAL" ? "active" : ""}><input type="radio" name="type" value="INTERNAL" checked={type === "INTERNAL"} onChange={() => { setType("INTERNAL"); if (sourceAccountId === "PENDING") setSourceAccountId(""); }} /><ArrowRight size={18} /><span><b>内部转账</b><em>从常用银行账户中选择</em></span></label></div></div>
@@ -1972,7 +2123,7 @@ function PaymentForm({ formRef, mode, payment, accounts, onDirtyChange, onSubmit
         <label><span>付款日期 <i>*</i></span><div className="input-wrap"><CalendarDays size={17} /><input required name="paymentDate" type="date" defaultValue={payment?.paymentDate ?? todayISODate()} /></div></label>
         <label><span>付款金额 <i>*</i></span><div className="input-wrap"><CircleDollarSign size={17} /><input required name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" defaultValue={payment?.amount} /></div></label>
         <div className="field full"><span>转出账户 <i>*</i></span><ChoiceSelect name="accountId" icon={<Landmark size={17} />} value={sourceAccountId === "" ? "" : String(sourceAccountId)} placeholder={type === "EXTERNAL" ? "选择具体账户或待定" : "选择平台银行账户"} options={sourceOptions} onChange={(value) => { const nextId: SourceAccountSelection = value === "PENDING" ? "PENDING" : value ? Number(value) : ""; setSourceAccountId(nextId); if (typeof nextId === "number" && transferTargetId === nextId) setTransferTargetId(""); onDirtyChange(true); }} /><small className="field-help">{type === "EXTERNAL" ? "对外付款可选择平台账户，也可以先标记为待定，后续补充。" : "内部转账需要关联平台维护的账户。"}</small></div>
-        <label className="full"><span>付款用途 <i>*</i></span><div className="input-wrap align-start"><FileText size={17} /><textarea required name="purpose" rows={2} placeholder="简要说明这笔付款的业务用途" defaultValue={payment?.purpose} /></div></label>
+        <label className="full"><span>付款用途 <i>*</i></span><div className="input-wrap align-start"><FileText size={17} /><textarea className="resize-none" required name="purpose" rows={2} placeholder="简要说明这笔付款的业务用途" defaultValue={payment?.purpose} /></div></label>
         {mode === "edit-payment" && <label className="full"><span>流程状态 <i>*</i></span><div className="input-wrap"><RotateCcw size={17} /><select required name="status" defaultValue={payment?.status}>{statusOrder.map((status) => <option key={status} value={status}>{statusMeta[status].label}</option>)}</select><ChevronDown size={15} /></div><small className="field-help">可直接切换到任意状态，修改会写入操作记录。</small></label>}
       </div></div>
       {type === "EXTERNAL" ? <div className="form-section account-entry-section"><div className="form-section-heading"><div><h3>外部收款账户</h3><p>外部账户不受平台账户列表限制，可自由填写。</p></div><span className="entry-mode external">自由填写</span></div><div className="form-grid">
@@ -1980,11 +2131,284 @@ function PaymentForm({ formRef, mode, payment, accounts, onDirtyChange, onSubmit
         <label><span>收款银行 <i>*</i></span><div className="input-wrap"><Landmark size={17} /><input required name="payeeBank" placeholder="银行及开户支行" defaultValue={payment?.payeeBank} /></div></label>
         <label><span>收款账号 <i>*</i></span><div className="input-wrap"><CreditCard size={17} /><input required name="payeeAccount" inputMode="numeric" placeholder="请输入银行账号" defaultValue={payment?.payeeAccount} /></div></label>
       </div></div> : <div className="form-section account-entry-section"><div className="form-section-heading"><div><h3>内部转入账户</h3><p>从平台维护的常用银行账户中选择；重开本单时会保留已选对方账户。</p></div><span className="entry-mode internal">下拉选择</span></div><div className="field"><span>转入账户 <i>*</i></span><ChoiceSelect name="transferInAccountId" icon={<Landmark size={17} />} value={transferTargetId === "" ? "" : String(transferTargetId)} placeholder={sourceAccountId ? "选择转入账户" : "请先选择转出账户"} options={targetOptions} onChange={(value) => { setTransferTargetId(value ? Number(value) : ""); onDirtyChange(true); }} /><small className="field-help">已自动排除当前转出账户；已保存的对方账户始终可见。</small></div></div>}
-      <div className="form-section"><label><span>备注</span><div className="input-wrap align-start"><Pencil size={17} /><textarea name="note" rows={3} placeholder="选填，可补充付款要求或注意事项" defaultValue={payment?.note} /></div></label></div>
+      <div className="form-section"><label><span>备注</span><div className="input-wrap align-start"><Pencil size={17} /><textarea className="resize-none" name="note" rows={3} placeholder="选填，可补充付款要求或注意事项" defaultValue={payment?.note} /></div></label></div>
       <div className="security-note"><ShieldCheck size={18} /><span><b>信息安全</b><em>请勿填写网银密码、U 盾密码或短信验证码。</em></span></div>
     </div>
     <div className="panel-actions"><button type="button" className="button secondary" onClick={onClose}>取消</button><button type="submit" className="button primary grow"><CheckCircle2 size={18} />{mode === "edit-payment" ? "保存修改" : "保存记录"}</button></div>
   </form>;
+}
+
+function normalizeBalanceInput(value: string) {
+  return value.trim().replace(/[\s,，¥￥]/g, "").replaceAll("。", ".");
+}
+
+function validateBalanceInput(value: string) {
+  const normalized = normalizeBalanceInput(value);
+  if (!normalized) return "请输入该账户在统计日的余额";
+  if (!/^-?\d+(?:\.\d{1,2})?$/.test(normalized)) return "请输入数字，最多保留两位小数";
+  const [integer] = normalized.replace("-", "").split(".");
+  if (integer.length > 16) return "余额整数部分不能超过 16 位";
+  return "";
+}
+
+function displaySnapshotDate(value: string) {
+  return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "short" })
+    .format(new Date(`${value}T00:00:00`));
+}
+
+function BalanceSnapshotsPage({ token, accounts, canManage, onNotify, onDirtyChange, onWorkspaceChanged }: {
+  token: string;
+  accounts: Account[];
+  canManage: boolean;
+  onNotify: (message: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
+  onWorkspaceChanged: () => void;
+}) {
+  const [selectedDate, setSelectedDate] = useState(todayISODate());
+  const [snapshots, setSnapshots] = useState<AccountBalanceSnapshot[]>([]);
+  const [summaries, setSummaries] = useState<AccountBalanceDateSummary[]>([]);
+  const [values, setValues] = useState<Record<number, string>>({});
+  const [fieldErrors, setFieldErrors] = useState<Record<number, string>>({});
+  const [pageError, setPageError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [pendingDate, setPendingDate] = useState<string | null>(null);
+
+  const snapshotMap = useMemo(() => new Map(snapshots.map((item) => [item.accountId, item])), [snapshots]);
+  const visibleAccounts = useMemo(
+    () => accounts.filter((account) => account.active || snapshotMap.has(account.id)),
+    [accounts, snapshotMap],
+  );
+  const enteredCount = visibleAccounts.filter((account) => normalizeBalanceInput(values[account.id] ?? "") !== "").length;
+  const liveTotal = visibleAccounts.reduce((sum, account) => {
+    const normalized = normalizeBalanceInput(values[account.id] ?? "");
+    return validateBalanceInput(normalized) ? sum : sum + Number(normalized);
+  }, 0);
+
+  function setDirtyState(next: boolean) {
+    setDirty(next);
+    onDirtyChange(next);
+  }
+
+  async function refreshSummaries(signal?: AbortSignal) {
+    const items = await apiRequest<Record<string, unknown>[]>("/account-balances/dates?limit=12", token, { signal });
+    if (!signal?.aborted) setSummaries(items.map(apiAccountBalanceDate));
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiRequest<Record<string, unknown>[]>("/account-balances/dates?limit=12", token, { signal: controller.signal })
+      .then((items) => {
+        if (!controller.signal.aborted) setSummaries(items.map(apiAccountBalanceDate));
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setPageError(error instanceof Error ? error.message : "加载历史统计日期失败");
+      });
+    return () => controller.abort();
+  }, [token]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiRequest<Record<string, unknown>[]>(`/account-balances?snapshot_date=${selectedDate}`, token, { signal: controller.signal })
+      .then((items) => {
+        if (controller.signal.aborted) return;
+        const next = items.map(apiAccountBalance);
+        setSnapshots(next);
+        setValues(Object.fromEntries(next.map((item) => [item.accountId, item.balance])));
+        setDirty(false);
+        onDirtyChange(false);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setPageError(error instanceof Error ? error.message : "加载账户余额失败");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [selectedDate, token, onDirtyChange]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    function guardUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", guardUnload);
+    return () => window.removeEventListener("beforeunload", guardUnload);
+  }, [dirty]);
+
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
+
+  function requestDateChange(next: string) {
+    if (!next || next === selectedDate) return;
+    if (dirty) {
+      setPendingDate(next);
+      return;
+    }
+    setLoading(true);
+    setPageError("");
+    setFieldErrors({});
+    setSelectedDate(next);
+  }
+
+  function handleBalanceChange(accountId: number, value: string) {
+    setValues((current) => ({ ...current, [accountId]: value }));
+    setFieldErrors((current) => ({ ...current, [accountId]: "" }));
+    setPageError("");
+    setDirtyState(true);
+  }
+
+  async function reloadSelectedDate() {
+    if (dirty) return;
+    setLoading(true);
+    setPageError("");
+    try {
+      const items = await apiRequest<Record<string, unknown>[]>(`/account-balances?snapshot_date=${selectedDate}`, token);
+      const next = items.map(apiAccountBalance);
+      setSnapshots(next);
+      setValues(Object.fromEntries(next.map((item) => [item.accountId, item.balance])));
+      await refreshSummaries();
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "刷新账户余额失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function saveSnapshot(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canManage || saving) return;
+    const nextErrors = Object.fromEntries(
+      visibleAccounts
+        .map((account) => [account.id, validateBalanceInput(values[account.id] ?? "")] as const)
+        .filter(([, message]) => message),
+    );
+    setFieldErrors(nextErrors);
+    const firstInvalidId = visibleAccounts.find((account) => nextErrors[account.id])?.id;
+    if (firstInvalidId) {
+      document.getElementById(`balance-${firstInvalidId}`)?.focus();
+      return;
+    }
+
+    setSaving(true);
+    setPageError("");
+    try {
+      const result = await apiRequest<Record<string, unknown>[]>(`/account-balances/${selectedDate}`, token, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          balances: visibleAccounts.map((account) => ({
+            account_id: account.id,
+            balance: normalizeBalanceInput(values[account.id] ?? ""),
+            expected_updated_at: snapshotMap.get(account.id)?.updatedAt ?? null,
+          })),
+        }),
+      });
+      const next = result.map(apiAccountBalance);
+      setSnapshots(next);
+      setValues(Object.fromEntries(next.map((item) => [item.accountId, item.balance])));
+      setDirtyState(false);
+      setFieldErrors({});
+      await refreshSummaries();
+      onWorkspaceChanged();
+      onNotify(`${displaySnapshotDate(selectedDate)}的账户余额已保存`);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "保存账户余额失败");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <section className="page balance-page">
+    <div className="page-heading">
+      <div><span className="eyebrow">BALANCE LEDGER</span><h1>账户余额快照</h1><p>按统计日期记录每个自有账户的期末余额，用于定期资金盘点与历史回看。</p></div>
+      <div className="snapshot-date-control">
+        <span><CalendarRange size={16} />统计日期</span>
+        <input type="date" value={selectedDate} max={todayISODate()} aria-label="余额统计日期" onChange={(event) => requestDateChange(event.target.value)} />
+      </div>
+    </div>
+
+    <div className="balance-overview" aria-live="polite">
+      <div className="balance-date-seal"><CalendarDays size={21} /><span><em>当前账页</em><b>{displaySnapshotDate(selectedDate)}</b></span></div>
+      <div><span>账户合计</span><strong>{money.format(liveTotal)}</strong><em>根据当前输入实时汇总</em></div>
+      <div><span>录入进度</span><strong>{enteredCount}<small> / {visibleAccounts.length}</small></strong><em>{enteredCount === visibleAccounts.length && visibleAccounts.length > 0 ? "本日账户已全部填写" : "保存前需补齐全部账户"}</em></div>
+      <div><span>记录状态</span><strong className={snapshots.length ? "saved" : "new"}>{snapshots.length ? "已记录" : "待创建"}</strong><em>{snapshots.length ? `最近由 ${snapshots[0]?.updatedBy} 更新` : "选择历史日期也可补录"}</em></div>
+    </div>
+
+    {pageError && <div className="balance-alert" role="alert"><ShieldCheck size={18} /><span><b>暂时无法完成操作</b><em>{pageError}</em></span><button type="button" disabled={dirty || loading} onClick={() => void reloadSelectedDate()}>重新加载</button></div>}
+    {!canManage && <div className="balance-readonly-note"><ShieldCheck size={17} /><span>当前为只读视图。余额快照由审核人或管理员录入与修订。</span></div>}
+
+    <div className="balance-workspace">
+      <form className="balance-ledger-card" noValidate aria-busy={loading || saving} onSubmit={saveSnapshot}>
+        <div className="balance-ledger-head"><span>自有账户</span><span>当日余额（人民币）</span><span>记录信息</span></div>
+        <div className="balance-ledger-body">
+          {loading ? <div className="balance-loading"><Clock3 size={24} /><b>正在加载该日账页</b><span>余额记录加载完成前不会覆盖当前数据</span></div> : visibleAccounts.length === 0 ? (
+            <div className="balance-loading"><Landmark size={24} /><b>还没有可统计的自有账户</b><span>请先在“银行账户设置”中新增并启用账户</span></div>
+          ) : visibleAccounts.map((account) => {
+            const record = snapshotMap.get(account.id);
+            const error = fieldErrors[account.id];
+            return <div className={`balance-account-row ${!account.active ? "inactive" : ""}`} key={account.id}>
+              <div className="balance-account-identity">
+                <span className="bank-logo">{account.bank.slice(0, 1)}</span>
+                <span><b>{account.name}</b><em>{account.bank} · {maskAccount(account.accountNo)}</em>{!account.active && <small>已停用 · 仅保留历史快照</small>}</span>
+              </div>
+              <label className={`balance-input-wrap ${error ? "invalid" : ""}`} htmlFor={`balance-${account.id}`}>
+                <span aria-hidden="true">¥</span>
+                <input
+                  id={`balance-${account.id}`}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  value={values[account.id] ?? ""}
+                  placeholder="0.00"
+                  readOnly={!canManage || saving}
+                  disabled={loading}
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={error ? `balance-error-${account.id}` : undefined}
+                  onChange={(event) => handleBalanceChange(account.id, event.target.value)}
+                />
+                {error && <small id={`balance-error-${account.id}`}>{error}</small>}
+              </label>
+              <div className="balance-record-meta">
+                {record ? <><b>{record.updatedBy}</b><time dateTime={record.updatedAt}>{record.updatedAt.replace("T", " ").slice(0, 16)}</time></> : <><b>尚未记录</b><span>保存后形成日期快照</span></>}
+              </div>
+            </div>;
+          })}
+        </div>
+        {canManage && <div className="balance-actions">
+          <span><ShieldCheck size={16} />同一账户同一天只保留一条记录；再次保存会修订原快照。</span>
+          <button type="submit" className="button primary balance-save" disabled={loading || saving || visibleAccounts.length === 0}><Save size={17} />{saving ? "正在保存…" : "保存本日余额"}</button>
+        </div>}
+      </form>
+
+      <aside className="balance-history" aria-label="最近统计日期">
+        <div className="balance-history-head"><History size={18} /><span><b>最近统计</b><em>最多显示 12 个日期</em></span></div>
+        <div className="balance-history-list">
+          {summaries.length === 0 ? <div className="balance-history-empty"><CalendarRange size={21} /><span>保存第一份余额后，日期会出现在这里</span></div> : summaries.map((summary) => (
+            <button type="button" key={summary.snapshotDate} className={summary.snapshotDate === selectedDate ? "active" : ""} aria-current={summary.snapshotDate === selectedDate ? "date" : undefined} onClick={() => requestDateChange(summary.snapshotDate)}>
+              <span><b>{summary.snapshotDate}</b><em>{summary.recordedCount} 个账户</em></span>
+              <strong>{money.format(summary.totalBalance)}</strong>
+            </button>
+          ))}
+        </div>
+      </aside>
+    </div>
+
+    {pendingDate && <BalanceUnsavedDialog
+      onKeepEditing={() => setPendingDate(null)}
+      onDiscard={() => {
+        const next = pendingDate;
+        setPendingDate(null);
+        setDirtyState(false);
+        if (next) {
+          setLoading(true);
+          setPageError("");
+          setFieldErrors({});
+          setSelectedDate(next);
+        }
+      }}
+    />}
+  </section>;
 }
 
 function AccountsPage({ accounts, payments, users, canManage, onCreate, onEdit, onToggle, onExportDatabase, onImportDatabase, databaseFileRef, drawerMode, editingId, onSubmit, onClose }: { accounts: Account[]; payments: Payment[]; users: string[]; canManage: boolean; onCreate: () => void; onEdit: (id: number) => void; onToggle: (id: number) => void; onExportDatabase: () => void; onImportDatabase: () => void; databaseFileRef: React.RefObject<HTMLInputElement | null>; drawerMode: DrawerMode; editingId: number | null; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onClose: () => void }) {
@@ -2007,7 +2431,7 @@ function AccountsPage({ accounts, payments, users, canManage, onCreate, onEdit, 
           <span className={`account-state ${account.active ? "on" : "off"}`}><i />{account.active ? "已启用" : "已停用"}</span>
           <div className="account-actions">{canManage && <><button onClick={() => onEdit(account.id)}><Pencil size={16} />编辑</button><button onClick={() => onToggle(account.id)}>{account.active ? "停用" : "启用"}</button></>}</div>
         </div>)}
-        <div className="account-footnote"><ShieldCheck size={17} /><span>账户被付款记录使用后不能删除，可通过“停用”保留历史关联。</span></div>
+        <div className="account-footnote"><ShieldCheck size={17} /><span>账户被付款记录或余额快照使用后不能删除，可通过“停用”保留历史关联。</span></div>
       </div>
       {(drawerMode === "new-account" || drawerMode === "edit-account") && <aside className="detail-panel account-drawer"><AccountForm account={editing} mode={drawerMode} users={users} onSubmit={onSubmit} onClose={onClose} /></aside>}
     </div>
@@ -2015,7 +2439,7 @@ function AccountsPage({ accounts, payments, users, canManage, onCreate, onEdit, 
 }
 
 function AccountForm({ account, mode, users, onSubmit, onClose }: { account?: Account; mode: DrawerMode; users: string[]; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onClose: () => void }) {
-  return <form className="drawer-form" onSubmit={onSubmit}>
+  return <form className="drawer-form" noValidate onSubmit={onSubmit}>
     <div className="panel-header form-header"><div><span className="eyebrow">ACCOUNT PROFILE</span><h2>{mode === "edit-account" ? "编辑银行账户" : "新增银行账户"}</h2><p>仅保存账户识别与保管人信息</p></div><button type="button" className="icon-button panel-close" onClick={onClose}><X size={19} /></button></div>
     <div className="panel-scroll form-scroll">
       <div className="form-section"><h3>基本信息</h3><div className="form-grid">
@@ -2027,7 +2451,7 @@ function AccountForm({ account, mode, users, onSubmit, onClose }: { account?: Ac
         <label><span>转账盾保管人 <i>*</i></span><div className="input-wrap"><UserRound size={17} /><select required name="transferKeeper" defaultValue={account?.transferKeeper ?? ""}><option value="" hidden>选择成员</option>{users.map((user) => <option key={user}>{user}</option>)}</select><ChevronDown size={15} /></div></label>
         <label><span>授权盾保管人 <i>*</i></span><div className="input-wrap"><ShieldCheck size={17} /><select required name="authKeeper" defaultValue={account?.authKeeper ?? ""}><option value="" hidden>选择成员</option>{users.map((user) => <option key={user}>{user}</option>)}</select><ChevronDown size={15} /></div></label>
       </div></div>
-      <div className="form-section"><label><span>备注</span><div className="input-wrap align-start"><Pencil size={17} /><textarea name="note" rows={3} defaultValue={account?.note} placeholder="账户用途或其他说明" /></div></label></div>
+      <div className="form-section"><label><span>备注</span><div className="input-wrap align-start"><Pencil size={17} /><textarea className="resize-none" name="note" rows={3} defaultValue={account?.note} placeholder="账户用途或其他说明" /></div></label></div>
       {mode === "edit-account" && <label className="switch-row"><span><b>启用账户</b><em>停用后不可用于新付款，历史记录不受影响</em></span><input type="checkbox" name="active" defaultChecked={account?.active} /></label>}
       <div className="security-note"><ShieldCheck size={18} /><span><b>切勿录入敏感凭证</b><em>系统不需要网银密码、U 盾密码或验证码。</em></span></div>
     </div>
@@ -2037,7 +2461,7 @@ function AccountForm({ account, mode, users, onSubmit, onClose }: { account?: Ac
 
 function LoginScreen({ error, onSubmit }: { error: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
   return <main className="login-shell">
-    <form className="login-card" onSubmit={onSubmit}>
+    <form className="login-card" noValidate onSubmit={onSubmit}>
       <div className="login-brand"><span className="brand-mark"><WalletCards size={22} /></span><span><b>款序</b><em>共享付款台</em></span></div>
       <span className="eyebrow">SECURE SIGN IN</span>
       <h1>登录工作区</h1>
@@ -2055,7 +2479,7 @@ function ProfileDialog({ user, onClose, onSubmit, onLogout }: { user: AppUser; o
   const [newPassword, setNewPassword] = useState("");
   const mustChange = user.must_change_password;
   return <div className="dialog-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !mustChange) onClose(); }}>
-    <form className="action-dialog profile-dialog" onSubmit={onSubmit}>
+    <form className="action-dialog profile-dialog" noValidate onSubmit={onSubmit}>
       {!mustChange && <button type="button" className="icon-button dialog-close" onClick={onClose}><X size={19} /></button>}
       <span className="dialog-icon"><UserRound size={23} /></span>
       <h2>{mustChange ? "首次登录，请设置新密码" : "个人资料"}</h2>
@@ -2088,16 +2512,31 @@ function UnsavedChangesDialog({ onSave, onDiscard, onCancel }: { onSave: () => v
   </div>;
 }
 
-function ConfirmDialog({ title, description, confirmLabel, danger, onCancel, onConfirm }: { title: string; description: string; confirmLabel: string; danger?: boolean; onCancel: () => void; onConfirm: () => void }) {
+function BalanceUnsavedDialog({ onKeepEditing, onDiscard }: { onKeepEditing: () => void; onDiscard: () => void }) {
+  return <div className="dialog-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onKeepEditing(); }}>
+    <div className="action-dialog" role="dialog" aria-modal="true" aria-labelledby="balance-unsaved-title">
+      <button type="button" className="icon-button dialog-close" aria-label="继续编辑" onClick={onKeepEditing}><X size={19} /></button>
+      <span className="dialog-icon"><Pencil size={23} /></span>
+      <h2 id="balance-unsaved-title">本日余额尚未保存</h2>
+      <p>切换日期或离开页面会丢失当前输入。你可以继续编辑，或放弃本次修改。</p>
+      <div className="dialog-actions">
+        <button type="button" className="button secondary" onClick={onDiscard}>放弃修改</button>
+        <button type="button" className="button primary" autoFocus onClick={onKeepEditing}>继续编辑</button>
+      </div>
+    </div>
+  </div>;
+}
+
+function ConfirmDialog({ title, description, confirmLabel, danger, icon, busy, onCancel, onConfirm }: { title: string; description: string; confirmLabel: string; danger?: boolean; icon?: ReactNode; busy?: boolean; onCancel: () => void; onConfirm: () => void }) {
   return <div className="dialog-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
-    <div className="action-dialog" role="dialog" aria-modal="true">
-      <button type="button" className="icon-button dialog-close" onClick={onCancel}><X size={19} /></button>
-      <span className={`dialog-icon ${danger ? "danger" : ""}`}><Trash2 size={23} /></span>
+    <div className="action-dialog" role="dialog" aria-modal="true" aria-busy={busy}>
+      <button type="button" className="icon-button dialog-close" disabled={busy} onClick={onCancel}><X size={19} /></button>
+      <span className={`dialog-icon ${danger ? "danger" : ""}`}>{icon ?? <Trash2 size={23} />}</span>
       <h2>{title}</h2>
       <p>{description}</p>
       <div className="dialog-actions">
-        <button type="button" className="button secondary" onClick={onCancel}>取消</button>
-        <button type="button" className={`button ${danger ? "danger-button" : "primary"}`} onClick={onConfirm}>{confirmLabel}</button>
+        <button type="button" className="button secondary" disabled={busy} onClick={onCancel}>取消</button>
+        <button type="button" className={`button ${danger ? "danger-button" : "primary"}`} disabled={busy} onClick={onConfirm}>{confirmLabel}</button>
       </div>
     </div>
   </div>;
@@ -2117,13 +2556,13 @@ function ActionDialog({ action, payment, onClose, onSubmit, fileRef }: { action:
   }[action];
   const Icon = config.icon;
   return <div className="dialog-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <form className="action-dialog" onSubmit={onSubmit}>
+    <form className="action-dialog" noValidate onSubmit={onSubmit}>
       <button type="button" className="icon-button dialog-close" onClick={onClose}><X size={19} /></button>
       <span className={`dialog-icon ${config.danger ? "danger" : ""}`}><Icon size={23} /></span>
       <h2>{config.title}</h2><p>{config.description}</p>
       <div className="dialog-payment"><span>{payment.businessNo}</span><b>{money.format(payment.amount)}</b></div>
       {action === "upload" ? <label className="upload-box"><input ref={fileRef} type="file" accept="application/pdf,.pdf,application/x-pdf" multiple required /><Upload size={24} /><span><b>选择 PDF 文件</b><em>仅支持 PDF；可一次多选，上传后可在详情中删除或继续补充</em></span></label> : (action === "transfer" || action === "authorize") && <div className="dialog-fields"><label><span>{action === "transfer" ? "实际转账日期" : "授权日期"}</span><input name="date" type="date" required defaultValue={new Date().toISOString().slice(0, 10)} /></label></div>}
-      <label className="dialog-note"><span>{action === "return" || action === "uncomplete" ? "原因（必填）" : "处理备注（选填）"}</span><textarea name="note" required={action === "return" || action === "uncomplete"} rows={3} placeholder={action === "return" || action === "uncomplete" ? "请填写具体原因" : "补充本次处理说明"} /></label>
+      <label className="dialog-note"><span>{action === "return" || action === "uncomplete" ? "原因（必填）" : "处理备注（选填）"}</span><textarea className="resize-none" name="note" required={action === "return" || action === "uncomplete"} rows={3} placeholder={action === "return" || action === "uncomplete" ? "请填写具体原因" : "补充本次处理说明"} /></label>
       <div className="dialog-actions"><button type="button" className="button secondary" onClick={onClose}>取消</button><button type="submit" className={`button ${config.danger ? "danger-button" : "primary"}`}>{config.submit}</button></div>
     </form>
   </div>;

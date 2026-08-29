@@ -37,6 +37,41 @@ class AccountOut(AccountBase, ORMModel):
     updated_at: datetime
 
 
+class AccountBalanceInput(BaseModel):
+    account_id: int = Field(gt=0)
+    balance: Decimal = Field(max_digits=18, decimal_places=2)
+    expected_updated_at: datetime | None = None
+
+
+class AccountBalanceBatchUpdate(BaseModel):
+    balances: list[AccountBalanceInput] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def prevent_duplicate_accounts(self):
+        account_ids = [item.account_id for item in self.balances]
+        if len(account_ids) != len(set(account_ids)):
+            raise ValueError("同一统计日期不能重复提交同一账户")
+        return self
+
+
+class AccountBalanceOut(ORMModel):
+    id: int
+    account_id: int
+    snapshot_date: date
+    balance: Decimal
+    created_by: str
+    updated_by: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class AccountBalanceDateSummary(BaseModel):
+    snapshot_date: date
+    recorded_count: int
+    total_balance: Decimal
+    updated_at: datetime
+
+
 class PaymentBase(BaseModel):
     payment_type: PaymentType
     payment_date: date

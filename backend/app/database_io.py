@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
 
-from .models import BankAccount, OperationLog, Payment, Receipt
+from .models import AccountBalanceSnapshot, BankAccount, OperationLog, Payment, Receipt
 
 EXPORT_VERSION = 1
 ALLOWED_STATUSES = {"DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "WAITING_PDF", "COMPLETED"}
@@ -28,6 +28,7 @@ def _datetime_text(value: datetime | None) -> str | None:
 
 def database_export(db: Session) -> dict[str, Any]:
     accounts = list(db.scalars(select(BankAccount).order_by(BankAccount.id)))
+    account_balances = list(db.scalars(select(AccountBalanceSnapshot).order_by(AccountBalanceSnapshot.id)))
     payments = list(
         db.scalars(
             select(Payment)
@@ -39,7 +40,7 @@ def database_export(db: Session) -> dict[str, Any]:
         "format": "payment-platform-database",
         "version": EXPORT_VERSION,
         "exported_at": _datetime_text(datetime.now()),
-        "notes": ["不包含用户密码、登录会话与 PDF 文件。"],
+        "notes": ["包含账户余额快照；不包含用户密码、登录会话与 PDF 文件。"],
         "accounts": [
             {
                 "id": item.id,
@@ -95,18 +96,33 @@ def database_export(db: Session) -> dict[str, Any]:
             for item in payments
             for log in item.logs
         ],
+        "account_balances": [
+            {
+                "account_id": item.account_id,
+                "snapshot_date": item.snapshot_date.isoformat(),
+                "balance": str(item.balance),
+                "created_by": item.created_by,
+                "updated_by": item.updated_by,
+                "created_at": _datetime_text(item.created_at),
+                "updated_at": _datetime_text(item.updated_at),
+            }
+            for item in account_balances
+        ],
     }
 
 
 def import_database(db: Session, data: dict[str, Any]) -> dict[str, int]:
-    """覆盖导入金融业务数据；账户、付款与操作记录在一个事务中恢复。"""
+    """覆盖导入金融业务数据；账户、余额快照、付款与操作记录在一个事务中恢复。"""
     if data.get("format") != "payment-platform-database" or data.get("version") != EXPORT_VERSION:
         raise HTTPException(422, "不支持的数据库导入文件")
     accounts = data.get("accounts")
     payments = data.get("payments")
     logs = data.get("operation_logs")
+    account_balances = data.get("account_balances", [])
     if not all(isinstance(items, list) for items in (accounts, payments, logs)):
         raise HTTPException(422, "导入文件缺少账户、付款或操作记录")
+    if not isinstance(account_balances, list):
+        raise HTTPException(422, "导入文件中的账户余额快照格式无效")
     if len({item.get("name") for item in accounts if isinstance(item, dict)}) != len(accounts):
         raise HTTPException(422, "导入文件存在重复账户名称")
 
@@ -114,6 +130,7 @@ def import_database(db: Session, data: dict[str, Any]) -> dict[str, int]:
         db.execute(delete(Receipt))
         db.execute(delete(OperationLog))
         db.execute(delete(Payment))
+        db.execute(delete(AccountBalanceSnapshot))
         db.execute(delete(BankAccount))
         db.flush()
         # A database export can be restored into the same request/session.
@@ -136,6 +153,29 @@ def import_database(db: Session, data: dict[str, Any]) -> dict[str, int]:
             db.add(account)
             db.flush()
             account_map[int(raw["id"])] = account.id
+
+        balance_keys: set[tuple[int, date]] = set()
+        for raw in account_balances:
+            source_account_id = int(raw["account_id"])
+            account_id = account_map.get(source_account_id)
+            if not account_id:
+                raise HTTPException(422, "余额快照引用了不存在的账户")
+            snapshot_date = _date(raw["snapshot_date"])
+            if snapshot_date is None:
+                raise HTTPException(422, "余额快照缺少统计日期")
+            balance_key = (account_id, snapshot_date)
+            if balance_key in balance_keys:
+                raise HTTPException(422, "导入文件存在重复的账户余额快照")
+            balance_keys.add(balance_key)
+            db.add(AccountBalanceSnapshot(
+                account_id=account_id,
+                snapshot_date=snapshot_date,
+                balance=Decimal(str(raw["balance"])),
+                created_by=str(raw["created_by"]),
+                updated_by=str(raw.get("updated_by") or raw["created_by"]),
+                created_at=_datetime(raw.get("created_at")) or datetime.now(),
+                updated_at=_datetime(raw.get("updated_at")) or datetime.now(),
+            ))
 
         payment_map: dict[int, Payment] = {}
         for raw in payments:
@@ -199,4 +239,9 @@ def import_database(db: Session, data: dict[str, Any]) -> dict[str, int]:
         db.rollback()
         raise HTTPException(422, "导入文件格式或字段内容无效") from exc
 
-    return {"accounts": len(accounts), "payments": len(payments), "operation_logs": len(logs)}
+    return {
+        "accounts": len(accounts),
+        "account_balances": len(account_balances),
+        "payments": len(payments),
+        "operation_logs": len(logs),
+    }
