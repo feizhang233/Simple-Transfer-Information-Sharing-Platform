@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
+from pydantic import ValidationError
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -47,6 +48,7 @@ from .schemas import (
     PaymentUpdate,
     ProfileResult,
     ProfileUpdate,
+    RepeatPaymentAction,
     ReturnAction,
     SessionOut,
     UserOut,
@@ -314,7 +316,7 @@ def list_account_balances(
 def update_account_balances(
     snapshot_date: date,
     payload: AccountBalanceBatchUpdate,
-    current_user: User = Depends(require_roles(ROLE_REVIEWER)),
+    current_user: ReadyUser,
     db: Session = Depends(get_db),
 ):
     if snapshot_date > date.today():
@@ -494,11 +496,18 @@ def list_payments(
     return list(db.scalars(filtered_payment_query(status=status, payment_type=payment_type, account_id=account_id, payee=payee, company=company, date_from=date_from, date_to=date_to, created_from=created_from, created_to=created_to, keyword=keyword)).unique())
 
 
-@app.post("/api/payments", response_model=PaymentOut, status_code=201)
-def create_payment(payload: PaymentCreate, current_user: ReadyUser, db: Session = Depends(get_db)):
+def persist_draft_payment(
+    db: Session,
+    payload: PaymentCreate,
+    current_user: User,
+    *,
+    content: str,
+    note: str | None,
+) -> Payment:
+    """Create a DRAFT payment from validated business fields. Does not copy receipts or workflow state."""
     validate_payment_accounts(db, payload)
     payment = Payment(
-        **payload.model_dump(),
+        **payload.model_dump(exclude={"repeated_from_id"}),
         created_by=current_user.name,
         status="DRAFT",
         current_handler=current_user.name,
@@ -506,9 +515,51 @@ def create_payment(payload: PaymentCreate, current_user: ReadyUser, db: Session 
     db.add(payment)
     db.flush()
     payment.business_no = f"PAY-{payload.payment_date:%Y%m%d}-{payment.id:04d}"
-    audit(payment, current_user.name, "CREATE_DRAFT", "创建付款草稿", "等待订单创建")
+    audit(payment, current_user.name, "CREATE_DRAFT", content, note)
     db.commit()
     return payment_or_404(db, payment.id)
+
+
+def payment_create_from_source(source: Payment, payment_date: date) -> PaymentCreate:
+    """Copy business settings from an existing payment into a new create payload."""
+    try:
+        return PaymentCreate(
+            payment_type=source.payment_type,  # type: ignore[arg-type]
+            payment_date=payment_date,
+            account_id=source.account_id,
+            transfer_in_account_id=source.transfer_in_account_id if source.payment_type == "INTERNAL" else None,
+            source_account_name=source.source_account_name,
+            amount=source.amount,
+            purpose=source.purpose,
+            note=source.note,
+            payee_name=source.payee_name if source.payment_type == "EXTERNAL" else None,
+            payee_bank=source.payee_bank if source.payment_type == "EXTERNAL" else None,
+            payee_account=source.payee_account if source.payment_type == "EXTERNAL" else None,
+            repeated_from_id=source.id,
+        )
+    except ValidationError as exc:
+        raise HTTPException(409, "原订单资料不完整，无法直接重复") from exc
+
+
+@app.post("/api/payments", response_model=PaymentOut, status_code=201)
+def create_payment(payload: PaymentCreate, current_user: ReadyUser, db: Session = Depends(get_db)):
+    content = "创建付款草稿"
+    note = "等待订单创建"
+    if payload.repeated_from_id:
+        source = payment_or_404(db, payload.repeated_from_id)
+        content = "根据历史订单创建草稿"
+        note = f"重复自 {source.business_no}"
+    return persist_draft_payment(db, payload, current_user, content=content, note=note)
+
+
+@app.post("/api/payments/{payment_id}/repeat", response_model=PaymentOut, status_code=201)
+def repeat_payment(payment_id: int, payload: RepeatPaymentAction, current_user: ReadyUser, db: Session = Depends(get_db)):
+    source = payment_or_404(db, payment_id)
+    create_payload = payment_create_from_source(source, payload.payment_date or date.today())
+    note = f"重复自 {source.business_no}"
+    if payload.note:
+        note = f"{note}；{payload.note}"
+    return persist_draft_payment(db, create_payload, current_user, content="根据历史订单创建草稿", note=note)
 
 
 @app.get("/api/payments/{payment_id}", response_model=PaymentOut)
