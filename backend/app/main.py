@@ -8,14 +8,14 @@ from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, noload
 
 from .archives import (
     archive_file_path,
@@ -29,7 +29,7 @@ from .archives import (
 from .config import get_settings
 from .database import Base, SessionLocal, engine, get_db
 from .database_io import database_export, import_database
-from .migrations import migrate_legacy_user_schema, migrate_payment_flexibility_schema
+from .migrations import migrate_legacy_user_schema, migrate_payment_flexibility_schema, migrate_payment_category_schema
 from .models import AccountBalanceSnapshot, BankAccount, OperationLog, Payment, Receipt, User
 from .schemas import (
     AccountCreate,
@@ -44,6 +44,11 @@ from .schemas import (
     LoginRequest,
     PaymentCreate,
     PaymentOut,
+    PaymentSummaryOut,
+    PaymentCategory,
+    PaymentCategoryUpdate,
+    PaymentPage,
+    OperationLogOut,
     PaymentUpdate,
     ProfileResult,
     ProfileUpdate,
@@ -52,6 +57,7 @@ from .schemas import (
     UserOut,
     WorkflowAction,
 )
+from .payment_numbers import next_business_number
 from .seed import ensure_transfer_user, sync_users
 from .security import (
     CurrentUser,
@@ -88,6 +94,7 @@ def startup() -> None:
     Base.metadata.create_all(bind=engine)
     migrate_legacy_user_schema(engine)
     migrate_payment_flexibility_schema(engine)
+    migrate_payment_category_schema(engine)
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         sync_users(db, settings.initial_user_password)
@@ -385,21 +392,21 @@ def _text_tokens(value: str | None) -> list[str]:
 
 def _payment_text_match(token: str):
     """OR across searchable payment text fields (fuzzy partial match)."""
-    like = f"%{token}%"
+    like = "%" + token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     return or_(
-        Payment.business_no.like(like),
-        Payment.purpose.like(like),
-        Payment.note.like(like),
-        Payment.payee_name.like(like),
-        Payment.payee_bank.like(like),
-        Payment.payee_account.like(like),
-        Payment.source_account_name.like(like),
-        Payment.created_by.like(like),
-        Payment.transferrer.like(like),
-        Payment.authorizer.like(like),
-        Payment.current_handler.like(like),
-        Payment.account.has(BankAccount.name.like(like)),
-        Payment.transfer_in_account.has(BankAccount.name.like(like)),
+        Payment.business_no.ilike(like, escape="\\"),
+        Payment.purpose.ilike(like, escape="\\"),
+        Payment.note.ilike(like, escape="\\"),
+        Payment.payee_name.ilike(like, escape="\\"),
+        Payment.payee_bank.ilike(like, escape="\\"),
+        Payment.payee_account.ilike(like, escape="\\"),
+        Payment.source_account_name.ilike(like, escape="\\"),
+        Payment.created_by.ilike(like, escape="\\"),
+        Payment.transferrer.ilike(like, escape="\\"),
+        Payment.authorizer.ilike(like, escape="\\"),
+        Payment.current_handler.ilike(like, escape="\\"),
+        Payment.account.has(BankAccount.name.ilike(like, escape="\\")),
+        Payment.transfer_in_account.has(BankAccount.name.ilike(like, escape="\\")),
     )
 
 
@@ -407,8 +414,12 @@ def filtered_payment_query(
     *, status: str | None, payment_type: str | None, account_id: int | None,
     payee: str | None, company: str | None, date_from: date | None, date_to: date | None,
     created_from: datetime | None, created_to: datetime | None, keyword: str | None,
+    category: str | None = None, include_details: bool = True,
 ):
-    query = select(Payment).options(selectinload(Payment.receipts), selectinload(Payment.logs)).order_by(Payment.created_at.desc())
+    query = select(Payment).order_by(Payment.created_at.desc(), Payment.id.desc())
+    query = query.options(selectinload(Payment.receipts), selectinload(Payment.logs)) if include_details else query.options(noload(Payment.receipts), noload(Payment.logs))
+    if category:
+        query = query.where(Payment.category == category)
     if status == "PENDING":
         query = query.where(Payment.status != "COMPLETED")
     elif status:
@@ -418,15 +429,15 @@ def filtered_payment_query(
     if account_id:
         query = query.where(Payment.account_id == account_id)
     for token in _text_tokens(payee):
-        like = f"%{token}%"
-        query = query.where(or_(Payment.payee_name.like(like), Payment.payee_bank.like(like), Payment.payee_account.like(like)))
+        like = "%" + token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        query = query.where(or_(Payment.payee_name.ilike(like, escape="\\"), Payment.payee_bank.ilike(like, escape="\\"), Payment.payee_account.ilike(like, escape="\\"), Payment.transfer_in_account.has(BankAccount.name.ilike(like, escape="\\"))))
     for token in _text_tokens(company):
-        like = f"%{token}%"
+        like = "%" + token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         query = query.where(or_(
-            Payment.payee_name.like(like),
-            Payment.source_account_name.like(like),
-            Payment.account.has(BankAccount.name.like(like)),
-            Payment.transfer_in_account.has(BankAccount.name.like(like)),
+            Payment.payee_name.ilike(like, escape="\\"),
+            Payment.source_account_name.ilike(like, escape="\\"),
+            Payment.account.has(BankAccount.name.ilike(like, escape="\\")),
+            Payment.transfer_in_account.has(BankAccount.name.ilike(like, escape="\\")),
         ))
     if date_from:
         query = query.where(Payment.payment_date >= date_from)
@@ -447,15 +458,16 @@ def export_payments(
     status: str | None = None, payment_type: str | None = None, account_id: int | None = None,
     payee: str | None = None, company: str | None = None, date_from: date | None = None, date_to: date | None = None,
     created_from: datetime | None = None, created_to: datetime | None = None, keyword: str | None = None,
+    category: PaymentCategory | None = None,
     db: Session = Depends(get_db),
 ):
-    payments = list(db.scalars(filtered_payment_query(status=status, payment_type=payment_type, account_id=account_id, payee=payee, company=company, date_from=date_from, date_to=date_to, created_from=created_from, created_to=created_to, keyword=keyword)).unique())
+    payments = list(db.scalars(filtered_payment_query(status=status, payment_type=payment_type, account_id=account_id, payee=payee, company=company, date_from=date_from, date_to=date_to, created_from=created_from, created_to=created_to, keyword=keyword, category=category)).unique())
     accounts = {item.id: item for item in db.scalars(select(BankAccount))}
     status_names = {"DRAFT": "草稿", "WAITING_TRANSFER": "等待转账", "WAITING_AUTHORIZATION": "等待授权", "WAITING_PDF": "回单处理", "COMPLETED": "已完成"}
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "付款记录"
-    headers = ["业务编号", "付款类型", "付款日期", "付款账户", "收款方或转入账户", "金额", "付款用途", "当前状态", "录入人", "转账人", "授权人", "创建时间", "完成时间", "PDF 文件名"]
+    headers = ["业务编号", "付款类型", "付款日期", "付款账户", "收款方或转入账户", "金额", "付款用途", "当前状态", "录入人", "转账人", "授权人", "创建时间", "完成时间", "PDF 文件名", "订单分类"]
     sheet.append(headers)
     for cell in sheet[1]:
         cell.font = Font(bold=True, color="FFFFFF")
@@ -467,6 +479,7 @@ def export_payments(
             item.source_account_name or (accounts.get(item.account_id).name if accounts.get(item.account_id) else ""), recipient, float(item.amount), item.purpose,
             status_names[item.status], item.created_by, item.transferrer or "", item.authorizer or "", item.created_at, item.completed_at,
             "；".join(receipt.original_filename for receipt in visible_receipts(item)),
+            {"UNCATEGORIZED": "未分类", "CONTRACT": "承包费", "WAGES": "工资", "GENERAL": "一般开支", "INTERNAL": "对内转账"}[item.category],
         ])
     for row in sheet.iter_rows(min_row=2):
         row[2].number_format = "yyyy-mm-dd"
@@ -481,6 +494,37 @@ def export_payments(
     output.seek(0)
     filename = f"payments_{date.today().isoformat()}.xlsx"
     return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/payments/summary")
+def payment_summaries(current_user: ReadyUser, db: Session = Depends(get_db)):
+    """Lightweight workspace index; never fetch every receipt or audit history."""
+    records = list(db.scalars(select(Payment).order_by(Payment.created_at.desc(), Payment.id.desc())))
+    recent_logs: dict[int, list] = {}
+    for log in db.scalars(select(OperationLog).order_by(OperationLog.created_at.desc(), OperationLog.id.desc()).limit(20)):
+        recent_logs.setdefault(log.payment_id, []).append(OperationLogOut.model_validate(log).model_dump(mode="json"))
+    return [{**PaymentSummaryOut.model_validate(item).model_dump(mode="json"), "logs": recent_logs.get(item.id, [])} for item in records]
+
+
+@app.get("/api/payments/page", response_model=PaymentPage)
+def paged_payments(
+    current_user: ReadyUser,
+    status: str | None = None, payment_type: str | None = None, account_id: int | None = None,
+    payee: str | None = None, company: str | None = None, date_from: date | None = None, date_to: date | None = None,
+    keyword: str | None = None, category: PaymentCategory | None = None,
+    page: int = Query(default=1, ge=1), page_size: int = Query(default=25, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "开始日期不能晚于结束日期")
+    query = filtered_payment_query(status=status, payment_type=payment_type, account_id=account_id,
+        payee=payee, company=company, date_from=date_from, date_to=date_to,
+        created_from=None, created_to=None, keyword=keyword, category=category, include_details=False)
+    filtered = query.order_by(None).subquery()
+    total, total_amount = db.execute(select(func.count(), func.coalesce(func.sum(filtered.c.amount), 0)).select_from(filtered)).one()
+    page = min(page, max(1, (total + page_size - 1) // page_size))
+    return {"items": list(db.scalars(query.limit(page_size).offset((page - 1) * page_size))),
+            "total": total, "total_amount": total_amount, "page": page, "page_size": page_size}
 
 
 @app.get("/api/payments", response_model=list[PaymentOut])
@@ -505,7 +549,7 @@ def create_payment(payload: PaymentCreate, current_user: ReadyUser, db: Session 
     )
     db.add(payment)
     db.flush()
-    payment.business_no = f"PAY-{payload.payment_date:%Y%m%d}-{payment.id:04d}"
+    payment.business_no = next_business_number(db)
     audit(payment, current_user.name, "CREATE_DRAFT", "创建付款草稿", "等待订单创建")
     db.commit()
     return payment_or_404(db, payment.id)
@@ -516,6 +560,24 @@ def get_payment(payment_id: int, current_user: ReadyUser, db: Session = Depends(
     return payment_or_404(db, payment_id)
 
 
+@app.patch("/api/payments/{payment_id}/category", response_model=PaymentSummaryOut)
+def update_payment_category(payment_id: int, payload: PaymentCategoryUpdate, current_user: ReadyUser, db: Session = Depends(get_db)):
+    payment = db.scalar(select(Payment).where(Payment.id == payment_id).with_for_update())
+    if payment is None:
+        raise HTTPException(404, "付款记录不存在")
+    if not can_edit_payment_record(current_user, payment.status):
+        raise HTTPException(403, "已完成的付款仅 FEIZHANG 可以编辑")
+    if payment.updated_at != payload.expected_updated_at.replace(tzinfo=None):
+        raise HTTPException(409, "订单已被他人修改，请刷新后重新分类")
+    if payment.category != payload.category:
+        previous = payment.category
+        payment.category = payload.category
+        payment.updated_at = datetime.now()
+        audit(payment, current_user.name, "CHANGE_CATEGORY", f"调整订单分类：{previous} → {payload.category}")
+        db.commit()
+    return payment
+
+
 @app.put("/api/payments/{payment_id}", response_model=PaymentOut)
 def update_payment(payment_id: int, payload: PaymentUpdate, current_user: ReadyUser, db: Session = Depends(get_db)):
     payment = payment_or_404(db, payment_id)
@@ -524,6 +586,8 @@ def update_payment(payment_id: int, payload: PaymentUpdate, current_user: ReadyU
     validate_payment_accounts(db, payload)
     previous = payment.status
     values = payload.model_dump(exclude={"change_note", "status"})
+    if "category" not in payload.model_fields_set:
+        values.pop("category", None)
     for key, value in values.items():
         setattr(payment, key, value)
     if payload.status and payload.status != previous:

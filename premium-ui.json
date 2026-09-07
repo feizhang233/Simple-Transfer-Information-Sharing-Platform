@@ -1,17 +1,34 @@
 {
   "profile": "product-admin",
-  "sourceRoots": ["app"],
+  "sourceRoots": [
+    "app"
+  ],
   "locale": "zh-CN",
   "canonicalMap": "UX-CONTRACT.md",
-  "requiredCapabilities": ["Select/Listbox", "Date", "Form", "Scrollbar", "Toast", "CRUD"],
+  "requiredCapabilities": [
+    "Select/Listbox",
+    "Date",
+    "Form",
+    "Scrollbar",
+    "Toast",
+    "CRUD"
+  ],
   "ownership": {
     "Select/Listbox": "native",
     "Date": "native"
   },
-  "requiredCommands": [],
-  "commands": {},
+  "requiredCommands": [
+    "lint",
+    "typecheck",
+    "test"
+  ],
+  "commands": {
+    "lint": "npm run lint",
+    "typecheck": "npm run typecheck",
+    "test": "npm test"
+  },
   "evidence": {
-    "crudFullFlow": "backend/tests/test_account_balances.py",
-    "failurePaths": "backend/tests/test_account_balances.py"
+    "crudFullFlow": "tests/ui-interactions.test.tsx",
+    "failurePaths": "backend/tests/test_order_refactor.py"
   }
 }

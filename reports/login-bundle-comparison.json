@@ -1,0 +1,17 @@
+{
+  "method": "Production manifest static import closure of browser entry and login page; dynamic imports excluded. Gzip calculated per file.",
+  "results": [
+    {
+      "baseline": true,
+      "bytes": 376355,
+      "gzipBytes": 111623,
+      "pageModuleBytes": 105141
+    },
+    {
+      "baseline": false,
+      "bytes": 279717,
+      "gzipBytes": 87793,
+      "pageModuleBytes": 5363
+    }
+  ]
+}

@@ -104,7 +104,11 @@ components:
 
 ### Motion
 
-动效仅解释层级和状态，常规反馈 160–250ms。`prefers-reduced-motion` 下取消位移、缩放与过渡，不延迟内容出现。
+动效仅解释层级和状态。参考 [Art Design Pro 的路由过渡](https://github.com/Daymychen/art-design-pro/blob/main/src/assets/styles/core/router-transition.scss) 的 opacity / transform 与集中时长配置，在本平台使用更短的操作反馈：`--motion-fast: 140ms`、`--motion-normal: 200ms`、`--motion-enter: 220ms`、`--ease-out: cubic-bezier(.2,.8,.2,1)`。页标题位移 6px、对话框 8px、订单抽屉 24px；不做整屏滑动。
+
+登录表单立即显示，不使用入场等待或大面积动态背景。顶部栏及遮罩使用实色/半透明面，不叠加 backdrop-filter。禁止 transition: all、动画宽高或永久 will-change。承载 fixed 抽屉的页面祖先不做 transform 动画，避免进场时改变定位参照。`prefers-reduced-motion` 下取消位移、缩放与过渡，不延迟内容出现。
+
+分类筛选采用紧凑的有文字按钮；订单分类为「承包费、工资、一般开支、对内转账」，历史空值显示「未分类」。分类不替代付款类型与流程状态。列表固定每页 25 笔，表格自身保持稳定高度并滚动，抽屉和长表单独立滚动。
 
 ### Content and data visualization
 

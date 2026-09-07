@@ -60,6 +60,7 @@ def database_export(db: Session) -> dict[str, Any]:
             {
                 "id": item.id,
                 "business_no": item.business_no,
+                "category": item.category,
                 "payment_type": item.payment_type,
                 "payment_date": item.payment_date.isoformat(),
                 "account_id": item.account_id,
@@ -179,6 +180,9 @@ def import_database(db: Session, data: dict[str, Any]) -> dict[str, int]:
 
         payment_map: dict[int, Payment] = {}
         for raw in payments:
+            category = raw.get("category", "UNCATEGORIZED")
+            if category not in {"UNCATEGORIZED", "CONTRACT", "WAGES", "GENERAL", "INTERNAL"}:
+                raise HTTPException(422, "不支持的订单分类")
             status = str(raw["status"])
             if status not in ALLOWED_STATUSES:
                 raise HTTPException(422, f"不支持的付款状态：{status}")
@@ -193,6 +197,7 @@ def import_database(db: Session, data: dict[str, Any]) -> dict[str, int]:
                 raise HTTPException(422, "付款引用了不存在的账户")
             payment = Payment(
                 business_no=str(raw["business_no"]),
+                category=category,
                 payment_type=str(raw["payment_type"]),
                 payment_date=_date(raw["payment_date"]),
                 account_id=source_id,

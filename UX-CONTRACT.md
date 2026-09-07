@@ -32,7 +32,7 @@
 
 | Capability | Canonical owner | Source of truth | Allowed variants | Verification |
 |---|---|---|---|---|
-| Select/Listbox | `ChoiceSelect`; native select for simple stable lists | `DESIGN.md` + this contract | authored / native | keyboard + opened popup |
+| Select/Listbox | `app/components/choice-select.tsx`; native select for simple stable lists | `DESIGN.md` + this contract | authored / native | keyboard + opened popup |
 | Date | native `input[type=date]` | this contract | native date-only | locale + keyboard + browser |
 | Form | page form handlers + FastAPI/Pydantic validation | API schema + this contract | create / edit / batch revision | unit + rendered source + browser |
 | Scrollbar | `app/globals.css` global baseline | `DESIGN.md` | stable-gutter geometry exception | strict audit + computed style |
@@ -51,7 +51,10 @@
 ## Dataset navigation
 
 - Balance date history: server-bounded to the latest 12 dates; selected date is explicit and each date loads a bounded account set.
-- Payment/account lists: existing project behavior remains unchanged by the balance feature.
+- Payment lists: `/api/payments/page` server pagination, 25 rows per page, SQL-filtered totals. Search and category/type/account/status/date filters use the same query as Excel export. Filter changes reset to page 1; deleted/out-of-range pages are clamped by the server.
+- Payment search is debounced by 300ms, paused during Chinese IME composition, and aborted on query changes. Search and pagination stay in the mounted single-page workspace rather than the URL because filters can contain bank account / counterparty information.
+- Workspace summaries omit receipts and retain only the latest 20 audit events across all orders; the complete detail is fetched when opened. The summary index is still proportional to the number of orders, while list requests and DOM rows are bounded.
+- Own-bank-account settings continue to manage owned accounts only. Historical order reuse begins on a record row or its detail through “再次使用”.
 - Empty/no-results/error/loading treatment: same card footprint; empty explains the next action, error remains visible with reload.
 - Back/scroll restoration: the single-page shell retains current page state; balance date is kept while the page remains mounted.
 
@@ -109,3 +112,14 @@
 - Browser matrix: desktop and narrow viewport; create/edit, loading, empty, error/conflict copy, keyboard focus, unsaved guard and reduced motion.
 - Canonical sibling flow: bank account settings for permission/navigation; payment form for save feedback and data-entry density.
 - CRUD/failure evidence: `backend/tests/test_account_balances.py`, `backend/tests/test_database_io.py`, `tests/rendered-html.test.mjs`.
+
+## Order refactor — 2026-09-07
+
+- Business source: current user request confirms four categories: 承包费 / 工资 / 一般开支 / 对内转账. Existing uncategorized orders retain 未分类; migration must not infer a financial category.
+- New display numbers use `P000001` onward, allocated by a transactional database sequence. Existing numbers are immutable and searchable; imported numbers are checked for collision. The sequence is not reset by deleting orders or restoring financial records.
+- Reuse copies payer/payee identity, purpose, note and category into an unsaved new draft. The date becomes today, amount must be re-entered, and inactive/missing accounts must be reselected. No original ID, status, approver, receipt or audit history is copied; no write occurs until “保存记录”.
+- Classification can be changed in the row or detail. The existing server edit policy applies, including completed-order restrictions from `security.py`; `expected_updated_at` prevents overwriting a newer classification. Classification is included in JSON backup and Excel export; backups without the field remain importable.
+- Login is owned by `app/page.tsx` and `components/login-screen.tsx`; authenticated UI is lazy-loaded from `app/workspace.tsx`. Restore validates only `/auth/me`; network failure preserves a potentially valid saved session. Initial-password change blocks workspace data loading until resolved.
+- Saves are pessimistic and protected from double submit. Form errors remain inline; cancel, record switching and sidebar navigation use the same unsaved “保存并继续 / 放弃修改 / 取消” flow. Busy saves cannot close or navigate away.
+- `use-modal-focus.ts` owns focus containment, nested-dialog restoration, background inertness and body scroll lock. `ChoiceSelect` supports Arrow keys, Home/End, Escape, selection focus return and internal scrolling without dismissal.
+- Runtime verification: `tests/ui-interactions.test.tsx` uses React + Happy DOM for state/event assertions; it is not a real-browser rendering, layout or frame-rate test. Rendered server HTML, full build, typecheck, lint and backend tests provide separate evidence.

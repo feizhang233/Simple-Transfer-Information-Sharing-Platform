@@ -65,6 +65,13 @@ class AccountBalanceSnapshot(Base):
     account: Mapped[BankAccount] = relationship()
 
 
+class PaymentNumberSequence(Base):
+    __tablename__ = "payment_number_sequence"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    value: Mapped[int] = mapped_column(default=0)
+
+
 class Payment(Base):
     __tablename__ = "payments"
     __table_args__ = (
@@ -74,6 +81,7 @@ class Payment(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     business_no: Mapped[str | None] = mapped_column(String(32), unique=True, index=True)
+    category: Mapped[str] = mapped_column(String(24), default="UNCATEGORIZED", server_default="UNCATEGORIZED", index=True)
     payment_type: Mapped[str] = mapped_column(String(20), index=True)
     payment_date: Mapped[date] = mapped_column(Date, index=True)
     account_id: Mapped[int | None] = mapped_column(ForeignKey("bank_accounts.id", ondelete="RESTRICT"), nullable=True)

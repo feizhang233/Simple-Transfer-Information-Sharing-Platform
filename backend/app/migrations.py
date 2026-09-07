@@ -11,6 +11,19 @@ USER_COLUMNS = {
 }
 
 
+def migrate_payment_category_schema(engine: Engine) -> None:
+    inspector = inspect(engine)
+    if "payments" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("payments")}
+    with engine.begin() as connection:
+        if "category" not in columns:
+            connection.execute(text("ALTER TABLE payments ADD COLUMN category VARCHAR(24) NOT NULL DEFAULT 'UNCATEGORIZED'"))
+        indexes = inspect(connection).get_indexes("payments")
+        if not any(index.get("column_names") == ["category"] for index in indexes):
+            connection.execute(text("CREATE INDEX ix_payments_category ON payments (category)"))
+
+
 def migrate_legacy_user_schema(engine: Engine) -> None:
     """为旧版简单用户表补齐登录与角色字段，无需手工执行 SQL。"""
     inspector = inspect(engine)

@@ -39,12 +39,14 @@ test("server-renders a safe application loading state", async () => {
 
 test("keeps login, IAM and database actions wired to the API", async () => {
   const [page, layout] = await Promise.all([
-    readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/workspace.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
   ]);
 
-  assert.match(page, /NEXT_PUBLIC_API_URL/);
-  assert.match(page, /\/auth\/login/);
+  const auth = await readFile(new URL("../app/page.tsx", import.meta.url), "utf8");
+  const api = await readFile(new URL("../app/lib/api.ts", import.meta.url), "utf8");
+  assert.match(api, /NEXT_PUBLIC_API_URL/);
+  assert.match(auth, /\/auth\/login/);
   assert.match(page, /首次登录必须设置新密码/);
   assert.match(page, /DRAFTER|ORDER_CREATOR|REVIEWER/);
   assert.match(page, /\/database\/export\.json/);
@@ -78,7 +80,7 @@ test("keeps login, IAM and database actions wired to the API", async () => {
   assert.match(page, /对外付款可选择平台账户，也可以先标记为待定/);
   assert.match(page, /value: "PENDING"/);
   assert.match(page, /label: "待定"/);
-  assert.match(page, /function ChoiceSelect/);
+  assert.match(page, /import.*ChoiceSelect/);
   assert.match(page, /function initialSourceSelection/);
   assert.match(page, /sourceIsPending \? null/);
   assert.match(page, /sourceAccountName === "待定"/);

@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PaymentType = Literal["EXTERNAL", "INTERNAL"]
 PaymentStatus = Literal["DRAFT", "WAITING_TRANSFER", "WAITING_AUTHORIZATION", "WAITING_PDF", "COMPLETED"]
+PaymentCategory = Literal["UNCATEGORIZED", "CONTRACT", "WAGES", "GENERAL", "INTERNAL"]
 UserRole = Literal["DRAFTER", "ORDER_CREATOR", "REVIEWER", "ADMIN"]
 
 
@@ -73,6 +74,8 @@ class AccountBalanceDateSummary(BaseModel):
 
 
 class PaymentBase(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    category: PaymentCategory = "UNCATEGORIZED"
     payment_type: PaymentType
     payment_date: date
     account_id: int | None = None
@@ -131,9 +134,10 @@ class ReceiptOut(ORMModel):
     deleted_at: datetime | None
 
 
-class PaymentOut(ORMModel):
+class PaymentSummaryOut(ORMModel):
     id: int
     business_no: str
+    category: PaymentCategory = "UNCATEGORIZED"
     payment_type: PaymentType
     payment_date: date
     account_id: int | None
@@ -155,6 +159,9 @@ class PaymentOut(ORMModel):
     completed_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+class PaymentOut(PaymentSummaryOut):
     receipts: list[ReceiptOut] = []
     logs: list[OperationLogOut] = []
 
@@ -163,6 +170,19 @@ class PaymentOut(ORMModel):
         """API 对外只返回未删除回单，避免前端把软删除文件当成仍可操作。"""
         self.receipts = [receipt for receipt in self.receipts if not receipt.deleted]
         return self
+
+
+class PaymentCategoryUpdate(BaseModel):
+    category: PaymentCategory
+    expected_updated_at: datetime
+
+
+class PaymentPage(BaseModel):
+    items: list[PaymentSummaryOut]
+    total: int
+    total_amount: Decimal
+    page: int
+    page_size: int
 
 
 class WorkflowAction(BaseModel):
