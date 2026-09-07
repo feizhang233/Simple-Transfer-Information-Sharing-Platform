@@ -26,7 +26,7 @@ export function useModalFocus() {
         let branch: HTMLElement = next;
         while (branch.parentElement) {
           for (const sibling of branch.parentElement.children) {
-            if (sibling === branch || !(sibling instanceof HTMLElement) || sibling.matches("script, style, .toast, .choice-select-menu")) continue;
+            if (sibling === branch || !(sibling instanceof HTMLElement) || sibling.matches("script, style, .toast, .choice-select-menu, .drawer-scrim")) continue;
             isolated.push({ node: sibling, inert: sibling.inert }); sibling.inert = true;
           }
           branch = branch.parentElement;

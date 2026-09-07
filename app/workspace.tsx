@@ -1418,8 +1418,7 @@ export default function Workspace({ initialToken, initialUser, onLogout }: { ini
             </div>
 
             {drawerOpen && (
-              <>
-                <button type="button" className="drawer-scrim" aria-label="关闭详情" onClick={requestCloseDrawer} />
+              <div className="drawer-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestCloseDrawer(); }}>
                 <aside className={`detail-panel payment-side-drawer ${drawerMode === "new-payment" || drawerMode === "edit-payment" ? "payment-form-drawer" : ""}`} role="dialog" aria-modal="true" aria-label="付款记录">
                   {categoryError && <div className="workspace-status error" role="alert">{categoryError}<button className="button secondary" onClick={() => { setCategoryError(""); setListRevision((value) => value + 1); }}>刷新订单</button></div>}
                   {drawerMode === "detail" && !detailPayment && !detailError && <div className="drawer-load" role="status">正在加载订单详情…</div>}
@@ -1473,7 +1472,7 @@ export default function Workspace({ initialToken, initialUser, onLogout }: { ini
                     />
                   )}
                 </aside>
-              </>
+              </div>
             )}
           </section>
         )}

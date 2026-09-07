@@ -114,6 +114,21 @@ test("order reuse opens a fresh draft and protects it on close; save-and-continu
   } finally { await cleanup(); }
 });
 
+test("clicking the left drawer scrim closes order details", async () => {
+  const cleanup = await mount(<Workspace initialToken="test-only" initialUser={user} onLogout={() => {}} />);
+  try {
+    await click("付款记录0");
+    await click("PAY-20200101-0001");
+    assert.ok(document.querySelector(".payment-side-drawer"));
+    const scrim = document.querySelector(".drawer-scrim");
+    assert.ok(scrim);
+    await act(async () => scrim.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await tick();
+    assert.equal(document.querySelector(".payment-side-drawer"), null);
+    assert.equal(document.body.style.overflow, "");
+  } finally { await cleanup(); }
+});
+
 test("choice popup stays open on internal scroll and supports arrows, selection and focus return", async () => {
   let value = "1";
   const cleanup = await mount(<ChoiceSelect value={value} options={Array.from({ length: 40 }, (_, index) => ({ value: String(index + 1), label: `账户 ${index + 1}` }))} onChange={(next) => { value = next; }} />);
