@@ -101,6 +101,7 @@ test("order reuse opens a fresh draft and protects it on close; save-and-continu
     customFetch = (url, init) => {
       if (url.endsWith("/payments") && init?.method === "POST") {
         writes++; const payload = JSON.parse(init.body as string);
+        assert.equal(payload.repeated_from_id, payment.id);
         assert.equal(payload.amount, "250.50"); assert.equal(payload.category, "CONTRACT");
         assert.equal(payload.status, undefined); assert.notEqual(payload.payment_date, "2020-01-01");
         return Promise.resolve(response({ ...payment, ...payload, id: 2, business_no: "P000002", status: "DRAFT" }, 201));
@@ -183,5 +184,35 @@ test("classification updates immediately after acknowledgment without blanking a
     assert.equal(document.querySelector(".table-feedback"), null);
     assert.equal(document.querySelector<HTMLSelectElement>(".row-category")?.value, "GENERAL");
     await act(async () => release(response({ items: [{ ...payment, category: "GENERAL" }], total: 1, total_amount: "100.25", page: 1, page_size: 25 })));
+  } finally { await cleanup(); }
+});
+
+test("a ready drafter can edit balances and notification navigation protects unsaved input", async () => {
+  const cleanup = await mount(<Workspace initialToken="test-only" initialUser={{ ...user, role: "DRAFTER" }} onLogout={() => {}} />, () => {
+    customFetch = (url) => {
+      if (url.includes("/accounts?")) return Promise.resolve(response([{ id: 1, name: "运营账户", bank_name: "测试银行", account_no: "0001", active: true, transfer_keeper: user.name, authorization_keeper: user.name }]));
+      if (url.includes("/account-balances")) return Promise.resolve(response([]));
+      if (url.endsWith("/payments/summary")) return Promise.resolve(response([{ ...payment, status: "DRAFT", current_handler: user.name }]));
+    };
+  });
+  try {
+    await click("账户余额快照");
+    const field = document.querySelector<HTMLInputElement>("#balance-1")!;
+    assert.ok(field); assert.equal(field.readOnly, false);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "123.45");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const openNotice = async () => {
+      await click("通知，1 条待你处理");
+      await act(async () => document.querySelector<HTMLButtonElement>(".notification-list button")!.click()); await tick();
+    };
+    await openNotice();
+    assert.match(document.body.textContent ?? "", /本日余额尚未保存/);
+    await click("继续编辑");
+    assert.equal(field.value, "123.45");
+    await openNotice(); await click("放弃修改");
+    assert.equal(document.querySelector("#balance-1"), null);
+    assert.ok(document.querySelector(".payment-side-drawer"));
   } finally { await cleanup(); }
 });

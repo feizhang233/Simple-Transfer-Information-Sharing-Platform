@@ -106,7 +106,12 @@ class PaymentBase(BaseModel):
 
 
 class PaymentCreate(PaymentBase):
-    pass
+    repeated_from_id: int | None = Field(default=None, gt=0)
+
+
+class RepeatPaymentAction(BaseModel):
+    payment_date: date | None = None
+    note: str | None = Field(default=None, max_length=1000)
 
 
 class PaymentUpdate(PaymentBase):

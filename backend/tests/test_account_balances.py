@@ -10,7 +10,7 @@ from app.database import Base
 from app.main import list_account_balance_dates, list_account_balances, update_account_balances
 from app.models import AccountBalanceSnapshot, BankAccount, User
 from app.schemas import AccountBalanceBatchUpdate, AccountBalanceInput
-from app.security import ROLE_REVIEWER
+from app.security import ROLE_ADMIN, ROLE_DRAFTER, ROLE_ORDER_CREATOR, ROLE_REVIEWER
 
 
 class AccountBalanceSnapshotTests(unittest.TestCase):
@@ -21,15 +21,18 @@ class AccountBalanceSnapshotTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.engine.dispose()
 
-    def _seed(self, db: Session) -> tuple[User, BankAccount, BankAccount]:
-        reviewer = User(
-            name="复核审批",
-            username="reviewer",
+    def _user(self, name: str, username: str, role: str) -> User:
+        return User(
+            name=name,
+            username=username,
             password_hash="test",
-            role=ROLE_REVIEWER,
+            role=role,
             must_change_password=False,
             active=True,
         )
+
+    def _seed(self, db: Session) -> tuple[User, BankAccount, BankAccount]:
+        reviewer = self._user("复核审批", "reviewer", ROLE_REVIEWER)
         primary = BankAccount(
             name="运营主账户",
             bank_name="示例银行",
@@ -131,6 +134,33 @@ class AccountBalanceSnapshotTests(unittest.TestCase):
             db.rollback()
             balances = list(db.scalars(select(AccountBalanceSnapshot).order_by(AccountBalanceSnapshot.account_id)))
             self.assertEqual([item.balance for item in balances], [Decimal("100.00"), Decimal("200.00")])
+
+    def test_update_endpoint_accepts_any_ready_user(self) -> None:
+        self.assertEqual(update_account_balances.__annotations__["current_user"], "ReadyUser")
+
+    def test_any_ready_role_can_create_snapshot(self) -> None:
+        roles = (
+            ("草稿成员", "drafter", ROLE_DRAFTER),
+            ("执行成员", "executor", ROLE_ORDER_CREATOR),
+            ("审核成员", "reviewer-role", ROLE_REVIEWER),
+            ("管理成员", "admin", ROLE_ADMIN),
+        )
+        with Session(self.engine) as db:
+            _, primary, _ = self._seed(db)
+            for index, (name, username, role) in enumerate(roles):
+                actor = self._user(name, username, role)
+                db.add(actor)
+                db.flush()
+                created = update_account_balances(
+                    date(2026, 8, 20 + index),
+                    AccountBalanceBatchUpdate(balances=[
+                        AccountBalanceInput(account_id=primary.id, balance=Decimal("88.00")),
+                    ]),
+                    actor,
+                    db,
+                )
+                self.assertEqual(created[0].updated_by, actor.name)
+                self.assertEqual(created[0].balance, Decimal("88.00"))
 
     def test_future_snapshot_is_rejected(self) -> None:
         with Session(self.engine) as db:

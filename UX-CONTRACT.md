@@ -13,7 +13,7 @@
 
 | Domain / scope | Authoritative source | Source type | Reviewed date |
 |---|---|---|---|
-| Permission model | `README.md`“默认角色”与 `backend/app/security.py` | Product brief + server policy | 2026-08-29 |
+| Permission model | `README.md`“默认角色”与 `backend/app/security.py` | Product brief + server policy | 2026-09-02 |
 | Account and balance lifecycle | `backend/app/models.py`, `backend/app/schemas.py`, `backend/app/main.py` | API/domain contract | 2026-08-29 |
 | Database backup scope | `README.md`“数据与隐私”与 `backend/app/database_io.py` | Product brief + import/export contract | 2026-08-29 |
 | Payment workflow | `README.md`“推荐流程”与 `backend/app/workflow.py` | Product brief + state machine | 2026-08-29 |
@@ -102,8 +102,8 @@
 
 ## Permission and clipboard
 
-- All ready users may view account balances; only reviewer/admin may create or revise them, matching account-management ownership in `README.md` and `security.py`.
-- Read-only users see the same complete data with a clear permission note and no save action.
+- All ready users may view, create, and revise account balances, matching payment collaboration in `README.md` and `ReadyUser` in `security.py`. Account create/edit/disable and database import/export remain reviewer/admin only.
+- Users who have not changed the initial password see the same complete data with a clear permission note and no save action.
 - Backend authorization is mandatory; UI visibility is not the security boundary.
 
 ## Verification

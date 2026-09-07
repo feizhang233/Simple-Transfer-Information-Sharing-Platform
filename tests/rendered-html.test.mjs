@@ -6,7 +6,7 @@ test("keeps pending source account, custom bank picker and full-height drawer wi
   const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
   assert.match(css, /\.payment-side-drawer \{[^}]*top: 0/);
   assert.match(css, /\.payment-side-drawer \{[^}]*height: 100dvh/);
-  assert.match(css, /\.choice-select-menu/);
+  assert.match(css, /\.choice-select-menu \{[^}]*overscroll-behavior: contain/);
   assert.match(css, /\.choice-select-trigger/);
 });
 
@@ -53,6 +53,9 @@ test("keeps login, IAM and database actions wired to the API", async () => {
   assert.match(page, /\/database\/import/);
   assert.match(page, /公司名称/);
   assert.match(page, /submit-order/);
+  assert.match(page, /再次使用/);
+  assert.match(page, /repeated_from_id/);
+  assert.doesNotMatch(page, /historyPaymentOptions|从历史订单带入/);
   assert.match(page, /外部收款账户/);
   assert.match(page, /常用银行账户/);
   assert.match(page, /payment-form-drawer/);
@@ -98,6 +101,8 @@ test("keeps login, IAM and database actions wired to the API", async () => {
   assert.match(page, /账户余额快照/);
   assert.match(page, /\/account-balances/);
   assert.match(page, /保存本日余额/);
+  assert.match(page, /canManage=\{canEdit\}/);
+  assert.doesNotMatch(page, /余额快照由审核人或管理员录入与修订/);
   assert.match(page, /expected_updated_at/);
   assert.match(page, /BalanceUnsavedDialog/);
   assert.match(page, /资金管理/);

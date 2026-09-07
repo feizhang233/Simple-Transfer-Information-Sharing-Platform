@@ -61,6 +61,7 @@ type SourceAccountSelection = number | "PENDING" | "";
 type ActionType = "submit" | "transfer" | "authorize" | "upload" | "complete" | "return" | "uncomplete" | null;
 type UserRole = "DRAFTER" | "ORDER_CREATOR" | "REVIEWER" | "ADMIN";
 type PendingNav =
+  | { type: "notification"; item: NotificationItem }
   | { type: "select"; id: number }
   | { type: "close" }
   | { type: "new-payment"; source?: Payment }
@@ -375,6 +376,7 @@ export default function Workspace({ initialToken, initialUser, onLogout }: { ini
   const [workspaceError, setWorkspaceError] = useState("");
   const [profileOpen, setProfileOpen] = useState(initialUser.must_change_password);
   const [balanceDirty, setBalanceDirty] = useState(false);
+  const pendingNotificationRef = useRef<NotificationItem | null>(null);
   const [pendingBalancePage, setPendingBalancePage] = useState<Page | null>(null);
   const [importConfirmOpen, setImportConfirmOpen] = useState(false);
   const [importingDatabase, setImportingDatabase] = useState(false);
@@ -679,6 +681,23 @@ export default function Workspace({ initialToken, initialUser, onLogout }: { ini
   }
 
   function openNotificationPayment(item: NotificationItem) {
+    if (paymentSavingRef.current) return;
+    setNotificationOpen(false);
+    if (isPaymentFormOpen() && formDirty) {
+      setPendingNav({ type: "notification", item });
+      return;
+    }
+    if (page === "balances" && balanceDirty) {
+      pendingNotificationRef.current = item;
+      setPendingBalancePage("payments");
+      return;
+    }
+    showNotificationPayment(item);
+  }
+
+  function showNotificationPayment(item: NotificationItem) {
+    setDetailPayment(null);
+    setDetailError("");
     markNotificationRead(item.id);
     setNotificationOpen(false);
     setPage("payments");
@@ -731,6 +750,7 @@ export default function Workspace({ initialToken, initialUser, onLogout }: { ini
   function applyPendingNav(nav: PendingNav) {
     setFormDirty(false);
     setPaymentError("");
+    if (nav.type === "notification") { showNotificationPayment(nav.item); return; }
     if (nav.type === "navigate") { performNavigation(nav.page, nav.status); return; }
     if (nav.type === "close") {
       setDrawerOpen(false);
@@ -936,6 +956,7 @@ export default function Workspace({ initialToken, initialUser, onLogout }: { ini
       setPaymentError("请选择转入账户"); return;
     }
     const data = {
+      repeated_from_id: drawerMode === "new-payment" ? reuseSource?.id : undefined,
       category: String(form.get("category")),
       payment_type: type,
       payment_date: String(form.get("paymentDate")),
@@ -1119,7 +1140,7 @@ export default function Workspace({ initialToken, initialUser, onLogout }: { ini
       if (!response.ok) throw new Error("预览失败");
       const url = URL.createObjectURL(await response.blob());
       if (previewWindow) previewWindow.location.href = url;
-      else window.location.href = url;
+      else window.location.assign(url);
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (error) {
       previewWindow?.close();
@@ -1465,7 +1486,7 @@ export default function Workspace({ initialToken, initialUser, onLogout }: { ini
           <BalanceSnapshotsPage
             token={authToken}
             accounts={accounts}
-            canManage={canReview}
+            canManage={canEdit}
             onNotify={notify}
             onDirtyChange={setBalanceDirty}
             onWorkspaceChanged={notifyWorkspaceChanged}
@@ -1509,12 +1530,15 @@ export default function Workspace({ initialToken, initialUser, onLogout }: { ini
       )}
       {pendingBalancePage && (
         <BalanceUnsavedDialog
-          onKeepEditing={() => setPendingBalancePage(null)}
+          onKeepEditing={() => { pendingNotificationRef.current = null; setPendingBalancePage(null); }}
           onDiscard={() => {
             const next = pendingBalancePage;
             setPendingBalancePage(null);
             setBalanceDirty(false);
-            setPage(next);
+            const notification = pendingNotificationRef.current;
+            pendingNotificationRef.current = null;
+            if (notification) showNotificationPayment(notification);
+            else setPage(next);
           }}
         />
       )}
@@ -2245,7 +2269,7 @@ function BalanceSnapshotsPage({ token, accounts, canManage, onNotify, onDirtyCha
     </div>
 
     {pageError && <div className="balance-alert" role="alert"><ShieldCheck size={18} /><span><b>暂时无法完成操作</b><em>{pageError}</em></span><button type="button" disabled={dirty || loading} onClick={() => void reloadSelectedDate()}>重新加载</button></div>}
-    {!canManage && <div className="balance-readonly-note"><ShieldCheck size={17} /><span>当前为只读视图。余额快照由审核人或管理员录入与修订。</span></div>}
+    {!canManage && <div className="balance-readonly-note"><ShieldCheck size={17} /><span>当前为只读视图。完成初始密码修改后即可录入与修订余额快照。</span></div>}
 
     <div className="balance-workspace">
       <form className="balance-ledger-card" noValidate aria-busy={loading || saving} onSubmit={saveSnapshot}>
